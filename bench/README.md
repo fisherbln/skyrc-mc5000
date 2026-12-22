@@ -2,7 +2,7 @@
 
 A touch-friendly Linux desktop app for a SkyRC MC5000 that's set up in Home
 Assistant with the `skyrc_mc5000` integration from this repository (0.2.4 or
-later for cycle order and restart voltage).
+later for cycle order and restart voltage, 0.6.0 for separate rest times).
 
 Home Assistant keeps its Bluetooth connection to the charger. This app never talks
 Bluetooth: it reads the charger's entities and sends commands through Home
@@ -15,13 +15,23 @@ Assistant's WebSocket API, so you can use it alongside the dashboard.
 - Four slot cards with live voltage, current, mAh, time and internal resistance.
 - A preset picker on every slot: pick "Eneloop charge" or "Li-ion storage", press
   Start, confirm.
+- **Start several:** one preset on the slots you tick, with one confirmation. Running
+  and unavailable slots can't be ticked. Each slot gets its own start command, so if
+  one fails the others still start, and the window says which failed and why. "Not
+  confirmed" means the charger didn't acknowledge the start and the slot may be
+  running: look at the charger before trying again.
 - Presets you can add, copy, reorder and edit (battery type, mode, currents,
   capacity, storage voltage, discharge cutoff, cycles and cycle order). The modes
   offered follow what the charger allows for each chemistry, and values are
   limited to what the integration accepts.
 - Advanced settings per preset: charge voltage (e.g. 4.10 V for longer Li-ion
-  life), end currents, rest between phases, −ΔV and trickle for NiMH,
+  life), end currents, rest between phases (separate rests after charging and
+  discharging for cycle, refresh and break-in), −ΔV and trickle for NiMH,
   temperature and time limits, and a Li-ion restart voltage.
+- **Export and import** presets as a JSON file (in the Presets window). Every value is
+  checked on import, and a preview lets you keep both, replace or skip when you
+  already have a preset with that name. Nothing changes until you press Save, which
+  first copies your current presets to `presets-backup-<date>.json`.
 - Cycle runs report the capacity measured during discharge ("1950 mAh out").
 - **Curves:** the Curve button on a slot shows voltage, current, capacity (and
   temperature, if that sensor is enabled in Home Assistant) for the current or
@@ -31,14 +41,16 @@ Assistant's WebSocket API, so you can use it alongside the dashboard.
   hour-long run; HA polls every 10 s), and that detail is kept in the saved run.
 - **History:** every run from Home Assistant's recorded history, even ones that
   ran while the app was closed, with its result (Done, Stopped or the charger's
-  error), final mAh and time, and its curve. The charger zeroes its mAh counter
+  error), final mAh and time, internal resistance and its curve. The charger zeroes its mAh counter
   when a run ends in an error; the history keeps the last reading before that.
 - Finished runs are copied to `~/.local/share/mc5000-bench/runs/`, so they stay
   after Home Assistant purges old history (10 days by default). Open the app at
   least once within that window to keep every run.
 - **Charger** button: the charger's own settings (screen backlight, screen timeout,
   keypress beep, alert beep, completion tone), changed through Home Assistant
-  (integration 0.3.0+).
+  (integration 0.3.0+). It also shows the installed firmware and whether SkyRC has a
+  newer one (integration 0.4.0+). Firmware installs from SkyRC's app: turn the
+  charger's Connection switch off in Home Assistant first.
 - A USB-C readout in the header (power, voltage, current) while the charger's
   USB-C port is powering something.
 - Stop per slot, Stop all, and a banner with a Reconnect button when Home
@@ -69,7 +81,8 @@ Update later with `pipx upgrade mc5000-bench`.
 ## Files
 
 Everything lives in `~/.config/mc5000-bench/`: `settings.json` (address and
-token, readable only by you), `presets.json`, `selection.json` (each slot's
+token, readable only by you), `presets.json` (and `presets-backup-*.json`, made
+before an import), `selection.json` (each slot's
 chosen preset) and `results.json` (last run per slot).
 
 ## Development

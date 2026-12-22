@@ -3,6 +3,18 @@
 Releases of the `skyrc_mc5000` integration. A release is published automatically when
 the version in `custom_components/skyrc_mc5000/manifest.json` changes on main.
 
+## v0.6.0
+
+**Integration**
+- `start_program` takes separate `charge_rest_time` and `discharge_rest_time`. Both are optional and fall back to `rest_time`, so existing automations don't change.
+
+**MC5000 Bench 0.6.0**
+- Start several: pick one preset, tick the slots and start them with one confirmation. Each slot gets its own start command; if one fails the others still start, and the window says which failed and why. A start the charger didn't acknowledge is shown as not confirmed and is never retried.
+- Separate rests after charging and after discharging for cycle, refresh and break-in presets. Needs integration 0.6.0; with an older one the app keeps the single rest.
+- The Charger window shows the installed firmware and whether SkyRC has a newer one.
+- Presets can be exported to a file and imported again, with a preview, a choice for names you already have, and a backup of your current presets.
+- Saved runs keep the internal resistance the charger measured. Runs saved earlier get it too while Home Assistant still has their history.
+
 ## MC5000 Bench 0.5.2
 
 - A Close button at the top right, Ctrl+Q to close and F11 to toggle full screen (full screen has no title bar to close it from).

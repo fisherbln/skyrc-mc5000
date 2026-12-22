@@ -138,6 +138,46 @@ async def test_start_program_cycle_order(hass: HomeAssistant, mock_charger) -> N
 
 
 @pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({}, (10, 10)),
+        ({"rest_time": 30}, (30, 30)),  # what automations written before 0.6.0 send
+        ({"rest_time": 30, "discharge_rest_time": 5}, (30, 5)),
+        ({"charge_rest_time": 0, "discharge_rest_time": 60}, (0, 60)),
+    ],
+)
+async def test_start_program_rest_times(hass: HomeAssistant, mock_charger, fields, expected) -> None:
+    from skyrc_ble.mc5000 import build_program_payload
+
+    await _setup(hass)
+    await hass.services.async_call(
+        DOMAIN, "start_program",
+        {"slot": "1", "battery_type": "nimh", "operation": "cycle", "capacity": 2000,
+         "charge_current": 0.5, **fields},
+        blocking=True,
+    )
+    _channels, program = mock_charger.start_program_multi.await_args.args
+    assert (program.charge_rest_time, program.discharge_rest_time) == expected
+    payload = build_program_payload(0x01, program)
+    # Bytes 16-17 rest after charge, 18-19 rest after discharge (PROTOCOL.md).
+    assert (int.from_bytes(payload[16:18]), int.from_bytes(payload[18:20])) == expected
+
+
+def test_start_program_fields_match_the_schema() -> None:
+    """HA publishes services.yaml; MC5000 Bench reads it to see what it may send."""
+    from pathlib import Path
+
+    from homeassistant.util.yaml import load_yaml
+
+    import custom_components.skyrc_mc5000 as integration
+
+    described = load_yaml(str(Path(integration.__file__).with_name("services.yaml")))
+    fields = set(described["start_program"]["fields"])
+    assert fields == {str(key) for key in integration.START_PROGRAM_SCHEMA.schema}
+    assert {"charge_rest_time", "discharge_rest_time"} <= fields
+
+
+@pytest.mark.parametrize(
     "extra",
     [
         {"battery_type": "liion", "operation": "charge", "charge_voltage": 4300},
@@ -349,7 +389,8 @@ async def test_usb_sensors_and_firmware(hass: HomeAssistant, mock_charger) -> No
     assert float(hass.states.get("sensor.skyrc_mc5000_4036_usb_c_energy").state) == 0.23
     from homeassistant.helpers import device_registry as dr
 
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, ADDRESS)})
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
     assert device.sw_version == "2.02" and device.hw_version == "2"
 
 

@@ -3,14 +3,15 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 import weakref
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QTimer, Qt
-from PySide6.QtGui import QFont, QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import QDir, QSize, QStandardPaths, QTimer, Qt
+from PySide6.QtGui import QFont, QIcon, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QGridLayout,
@@ -46,12 +48,16 @@ from .charger import (
     SlotReading,
     error_label,
     format_elapsed,
+    read_firmware,
     read_slot,
 )
 from .config import config_dir, load_json, load_settings, save_json, save_settings, Settings
 from .ha import HaClient
 from .history_ui import CurveDialog, HistoryDialog, HistoryService
+from .import_ui import ImportDialog
+from .preset_files import PresetFileError, export_text, read_file
 from .presets import Preset, PresetStore
+from .start_several import StartSeveralDialog
 
 STATUS_COLORS = {
     "charging": "#1e88e5",
@@ -85,6 +91,8 @@ QPushButton#start:disabled { background: palette(midlight); border-color: palett
 QPushButton#stop { font-weight: 600; color: #e53935; border-color: #e53935; }
 QPushButton#stop:disabled { color: palette(placeholder-text); border-color: palette(midlight); }
 QPushButton#small { min-height: 40px; padding: 0 16px; font-size: 13pt; }
+QPushButton#tile { font-size: 17pt; padding: 14px 22px; text-align: left; border-width: 2px; }
+QPushButton#tile:checked { border-color: #1e88e5; background: palette(base); font-weight: 600; }
 QComboBox { min-height: 52px; padding: 0 12px; }
 QTableWidget { font-size: 13pt; }
 QComboBox QAbstractItemView::item { min-height: 48px; }
@@ -97,6 +105,20 @@ def _fmt(value: float | None, unit: str, digits: int) -> str:
     if value is None:
         return "–"
     return f"{value:.{digits}f} {unit}"
+
+
+class ElidedLabel(QLabel):
+    """A one-line label that shortens its text with … instead of widening the window."""
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt name
+        return QSize(self.fontMetrics().averageCharWidth() * 12, super().minimumSizeHint().height())
+
+    def paintEvent(self, _event: Any) -> None:  # noqa: N802 - Qt name
+        painter = QPainter(self)
+        text = self.fontMetrics().elidedText(
+            self.text(), Qt.TextElideMode.ElideRight, self.width())
+        painter.drawText(self.rect(), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
+                         text)
 
 
 class SlotCard(QFrame):
@@ -172,6 +194,7 @@ class SlotCard(QFrame):
         root.addLayout(controls)
         self.summary = QLabel("")
         self.summary.setObjectName("muted")
+        self.summary.setTextFormat(Qt.TextFormat.PlainText)  # notes can come from a file
         self.summary.setWordWrap(True)
         self.summary.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.summary.setMinimumHeight(self.summary.fontMetrics().lineSpacing() * 2 + 4)
@@ -273,6 +296,9 @@ class SlotCard(QFrame):
         preset = self.selected_preset()
         if preset is None:
             return
+        if problem := self.main.cannot_start(preset):
+            QMessageBox.warning(self, f"Start slot {self.slot}", problem)
+            return
         answer = QMessageBox.question(
             self,
             f"Start slot {self.slot}",
@@ -290,11 +316,26 @@ class SlotCard(QFrame):
         self.main.show_curve(self.slot)
 
 
+SPLIT_REST_NEEDS = ("Two different rest times need the skyrc_mc5000 integration 0.6.0 or later "
+                    "in Home Assistant: update it, or make both rests the same.")
+
+
+def documents_dir() -> str:
+    return (QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+            or QDir.homePath())
+
+
 class PresetDialog(QDialog):
     """Add, change and delete presets."""
 
-    def __init__(self, store: PresetStore, parent: QWidget | None = None) -> None:
+    def __init__(self, store: PresetStore, parent: QWidget | None = None,
+                 split_rest: bool = True) -> None:
         super().__init__(parent)
+        self.store = store
+        # Whether Home Assistant's integration takes two rest times (0.6.0+).
+        self.split_rest = split_rest
+        self._two_rests = False
+        self._imported = False
         self.setWindowTitle("Presets")
         self.resize(1100, 700)
         self.items = [Preset(**asdict(p)) for p in store.presets]
@@ -312,6 +353,12 @@ class PresetDialog(QDialog):
             btn.clicked.connect(fn)
             row.addWidget(btn)
         left.addLayout(row)
+        files = QHBoxLayout()
+        for text, fn in (("Import…", self._import), ("Export…", self._export)):
+            btn = QPushButton(text)
+            btn.clicked.connect(fn)
+            files.addWidget(btn)
+        left.addLayout(files)
         layout.addLayout(left, 1)
 
         right = QVBoxLayout()
@@ -388,7 +435,9 @@ class PresetDialog(QDialog):
         charge_v_row.addWidget(self.charge_v_default)
         self.charge_end = spin(10, 1000, 10, " mA")
         self.discharge_end = spin(10, 1000, 10, " mA")
-        self.rest = spin(0, 240, 1, " min")
+        self.rest = spin(*chem.REST_MIN, 1, " min")
+        self.rest_charge = spin(*chem.REST_MIN, 1, " min")
+        self.rest_discharge = spin(*chem.REST_MIN, 1, " min")
         self.delta_v = spin(0, 20, 1, " mV")
         self.trickle = spin(0, 300, 10, " mA")
         self.max_temp = spin(20, 71, 1, " °C")
@@ -400,6 +449,8 @@ class PresetDialog(QDialog):
         adv.addRow("Charge end current", self.charge_end)
         adv.addRow("Discharge end current", self.discharge_end)
         adv.addRow("Rest between phases", self.rest)
+        adv.addRow("Rest after charge", self.rest_charge)
+        adv.addRow("Rest after discharge", self.rest_discharge)
         adv.addRow("−ΔV (full detection)", self.delta_v)
         adv.addRow("Trickle after charge", self.trickle)
         adv.addRow("Temperature limit", self.max_temp)
@@ -444,6 +495,7 @@ class PresetDialog(QDialog):
         self.operation.currentIndexChanged.connect(self._edited)
         self.cycle_mode.currentIndexChanged.connect(self._edited)
         for widget in (self.charge_v, self.charge_end, self.discharge_end, self.rest,
+                       self.rest_charge, self.rest_discharge,
                        self.delta_v, self.trickle, self.max_temp, self.time_limit, self.restart):
             widget.valueChanged.connect(self._edited)
         self.charge_v_default.toggled.connect(self._edited)
@@ -502,7 +554,7 @@ class PresetDialog(QDialog):
         self.charge_v.setValue((preset.charge_voltage or top) / 1000)
         self.charge_end.setValue(preset.charge_end_current)
         self.discharge_end.setValue(preset.discharge_end_current)
-        self.rest.setValue(preset.rest_time)
+        self._show_rests(preset)
         self.delta_v.setValue(preset.delta_v)
         self.trickle.setValue(preset.trickle_current)
         self.max_temp.setValue(preset.protection_temperature)
@@ -512,6 +564,12 @@ class PresetDialog(QDialog):
         self._loading = False
         self._update_visibility()
         self._show_problems()
+
+    def _show_rests(self, preset: Preset) -> None:
+        charge, discharge = preset.rests()
+        self.rest.setValue(charge if charge == discharge else preset.rest_time)
+        self.rest_charge.setValue(charge)
+        self.rest_discharge.setValue(discharge)
 
     def _fill_operations(self, battery: str, selected: str | None) -> None:
         self.operation.blockSignals(True)
@@ -537,6 +595,12 @@ class PresetDialog(QDialog):
         self.restart.setValue(0)
         self._edited()
 
+    def _wants_two_rests(self, preset: Preset | None, op: str) -> bool:
+        # A preset that already has two rests keeps showing them, so they can be
+        # made equal again for an older integration.
+        charge, discharge = preset.rests() if preset else (0, 0)
+        return op in chem.SPLIT_REST_OPERATIONS and (self.split_rest or charge != discharge)
+
     def _update_visibility(self) -> None:
         op = self.operation.currentData() or "charge"
         rows = {
@@ -551,10 +615,14 @@ class PresetDialog(QDialog):
         self.cutoff.setEnabled(not self.cutoff_default.isChecked())
         battery = self.battery.currentData() or "nimh"
         nickel = battery in chem.NICKEL
+        preset = self._current()
+        self._two_rests = self._wants_two_rests(preset, op)
         adv_rows = {
             self.charge_end: chem.uses_charge(op),
             self.discharge_end: chem.uses_discharge(op),
-            self.rest: op in ("cycle", "refresh", "breakin", "storage"),
+            self.rest: chem.uses_rest(op) and not self._two_rests,
+            self.rest_charge: self._two_rests,
+            self.rest_discharge: self._two_rests,
             self.delta_v: nickel and chem.uses_charge(op),
             self.trickle: nickel and chem.uses_charge(op),
             self.time_limit: True,
@@ -591,7 +659,14 @@ class PresetDialog(QDialog):
         )
         preset.charge_end_current = self.charge_end.value()
         preset.discharge_end_current = self.discharge_end.value()
-        preset.rest_time = self.rest.value()
+        # Only the fields this mode shows count; one without rests leaves them alone.
+        if self._wants_two_rests(preset, preset.operation):
+            preset.set_rests(self.rest_charge.value(), self.rest_discharge.value())
+        elif chem.uses_rest(preset.operation):
+            preset.set_rests(self.rest.value(), self.rest.value())
+        self._loading = True
+        self._show_rests(preset)
+        self._loading = False
         preset.delta_v = self.delta_v.value()
         preset.trickle_current = self.trickle.value()
         preset.protection_temperature = self.max_temp.value()
@@ -612,6 +687,8 @@ class PresetDialog(QDialog):
         names = [p.name.strip() for p in self.items]
         if preset and names.count(preset.name.strip()) > 1:
             issues.append("Another preset already has this name.")
+        if preset and preset.splits_rest and not self.split_rest:
+            issues.append(SPLIT_REST_NEEDS)
         self.problems.setText(" ".join(issues))
 
     def _add(self) -> None:
@@ -648,6 +725,53 @@ class PresetDialog(QDialog):
             self.items[row], self.items[new] = self.items[new], self.items[row]
             self._fill_list(new)
 
+    def _import(self) -> None:
+        path, _filter = QFileDialog.getOpenFileName(
+            self, "Import presets", documents_dir(), "Preset export (*.json);;All files (*)")
+        if path:
+            self.import_from(path)
+
+    def import_from(self, path: str) -> None:
+        try:
+            items = read_file(path)
+        except PresetFileError as err:
+            QMessageBox.warning(self, "Import presets", str(err))
+            return
+        dialog = ImportDialog(items, self.items, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        before = len(self.items)
+        self.items = dialog.result_presets()
+        self._imported = True
+        added = len(self.items) > before
+        self._fill_list(before if added else max(0, self.list.currentRow()))
+        self._select(self.list.currentRow())
+
+    def _export(self) -> None:
+        bad = [p.name for p in self.items if p.problems()]
+        if bad or not self.items:
+            QMessageBox.warning(self, "Export presets",
+                                "Fix these presets first: " + ", ".join(bad) if bad
+                                else "There are no presets to export.")
+            return
+        dialog = QFileDialog(self, "Export presets", documents_dir(), "Preset export (*.json)")
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setDefaultSuffix("json")
+        dialog.selectFile(f"mc5000-presets-{datetime.now():%Y-%m-%d}.json")
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.export_to(dialog.selectedFiles()[0])
+
+    def export_to(self, path: str) -> None:
+        try:
+            Path(path).write_text(export_text(self.items), encoding="utf-8")
+        except OSError as err:
+            QMessageBox.warning(self, "Export presets",
+                                f"Couldn't write the file: {err.strerror or err}")
+            return
+        count = len(self.items)
+        QMessageBox.information(self, "Export presets",
+                                f"Saved {count} preset{'s' if count != 1 else ''} to\n{path}")
+
     def _save(self) -> None:
         names = [p.name.strip() for p in self.items]
         bad = [p.name for p in self.items if p.problems()]
@@ -659,6 +783,13 @@ class PresetDialog(QDialog):
             return
         for p in self.items:
             p.name = p.name.strip()
+        if self._imported:
+            try:
+                self.store.backup()
+            except OSError as err:
+                QMessageBox.warning(self, "Presets", "Nothing was saved: your current presets "
+                                    f"couldn't be backed up ({err.strerror or err}).")
+                return
         self.accept()
 
 
@@ -722,7 +853,7 @@ class ChargerSettingsDialog(QDialog):
         super().__init__(main)
         self.main = weakref.proxy(main)
         self.setWindowTitle("Charger settings")
-        self.resize(900, 520)
+        self.resize(900, 640)
         layout = QVBoxLayout(self)
         intro = QLabel("These are the charger's own settings (the same as its System "
                        "Settings menu). Changes apply right away.")
@@ -742,13 +873,36 @@ class ChargerSettingsDialog(QDialog):
         self.note.setObjectName("muted")
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
+        self.firmware = QLabel("")
+        self.firmware.setTextFormat(Qt.TextFormat.PlainText)
+        self.firmware.setWordWrap(True)
+        layout.addSpacing(8)
+        layout.addWidget(self.firmware)
         layout.addStretch()
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         close.rejected.connect(self.reject)
         layout.addWidget(close)
         self.refresh(main.states)
 
+    def _firmware_text(self, states: dict[str, Any]) -> str:
+        firmware = read_firmware(self.main.charger, states)
+        if firmware is None:
+            return ""  # integration before 0.4.0
+        if not firmware.installed:
+            return "Firmware: not known until the charger has connected."
+        if not firmware.newer:
+            return f"Firmware {firmware.installed} installed · no newer version reported"
+        lines = [f"Firmware {firmware.installed} installed · {firmware.latest} available"]
+        if firmware.summary:
+            lines.append(f"SkyRC's note: {firmware.summary}")
+        lines.append("It installs from SkyRC's app, not from here. Turn the charger's Connection "
+                     "switch off in Home Assistant first, so the SkyRC app can connect.")
+        return "\n".join(lines)
+
     def refresh(self, states: dict[str, Any]) -> None:
+        text = self._firmware_text(states)
+        self.firmware.setText(text)
+        self.firmware.setVisible(bool(text))
         settings = self.main.charger.settings
         if not settings:
             self.note.setText("Your Home Assistant integration doesn't have the charger "
@@ -800,6 +954,9 @@ class MainWindow(QMainWindow):
         self.charger = ChargerEntities()
         self.states: dict[str, dict[str, Any]] = {}
         self.online = False
+        # What start_program accepts; None until Home Assistant has said.
+        self.start_fields: set[str] | None = None
+        self.last_start: dict[int, float] = {}  # slot -> time.monotonic()
 
         central = QWidget()
         root = QVBoxLayout(central)
@@ -810,10 +967,12 @@ class MainWindow(QMainWindow):
         title = QLabel("MC5000")
         title.setObjectName("slotTitle")
         self.dot = QLabel("●")
-        self.status = QLabel("Not connected")
+        self.status = ElidedLabel("Not connected")
         self.status.setObjectName("muted")
         self.usb_label = QLabel("")
         self.usb_label.setObjectName("muted")
+        self.several_btn = QPushButton("Start several")
+        self.several_btn.clicked.connect(self.start_several)
         charger_btn = QPushButton("Charger")
         charger_btn.clicked.connect(self.show_charger_settings)
         history_btn = QPushButton("History")
@@ -838,6 +997,7 @@ class MainWindow(QMainWindow):
         header.addWidget(self.status, 1)
         header.addWidget(self.usb_label)
         header.addSpacing(12)
+        header.addWidget(self.several_btn)
         header.addWidget(history_btn)
         header.addWidget(presets_btn)
         header.addWidget(charger_btn)
@@ -881,10 +1041,12 @@ class MainWindow(QMainWindow):
         self.client.charger_found.connect(self._charger_found)
         self.client.states_changed.connect(self._states_changed)
         self.client.service_failed.connect(self._service_failed)
+        self.client.response.connect(self._response)
         # Weak link back to the window (see SlotCard) so no Qt reference cycle forms.
         self.history = HistoryService(self.client, weakref.proxy(self))
         self._curve_dialogs: list[CurveDialog] = []
         self._settings_dialog: ChargerSettingsDialog | None = None
+        self._several_dialog: StartSeveralDialog | None = None
         self._swept = False
         # Keep a recent copy of each running slot's curve from the charger, and
         # fetch it once more after the run ends, so the saved run has the detail.
@@ -902,6 +1064,10 @@ class MainWindow(QMainWindow):
         self.dot.setStyleSheet(f"color: {color};")
         self.status.setText(message)
         self.stop_all.setEnabled(self.online)
+        self.several_btn.setEnabled(self.online)
+        self.start_fields = None  # the integration may have been updated meanwhile
+        if self.online:
+            self.client.request("services", {"type": "get_services"}, timeout=30)
         for card in self.cards.values():
             if self.online:
                 card._refresh_buttons()  # states can arrive just before "ok"
@@ -910,6 +1076,28 @@ class MainWindow(QMainWindow):
 
     def _charger_found(self, charger: ChargerEntities) -> None:
         self.charger = charger
+
+    def _response(self, key: str, result: Any, _error: str) -> None:
+        if key != "services" or not isinstance(result, dict):
+            return
+        service = (result.get("skyrc_mc5000") or {}).get("start_program") or {}
+        self.start_fields = set(service.get("fields") or {})
+
+    @property
+    def split_rest(self) -> bool | None:
+        """Whether the integration takes two rest times; None when not known yet."""
+        if self.start_fields is None:
+            return None
+        return {"charge_rest_time", "discharge_rest_time"} <= self.start_fields
+
+    def cannot_start(self, preset: Preset) -> str:
+        """Why Home Assistant can't take this preset; empty when it can."""
+        if not preset.splits_rest or self.split_rest:
+            return ""
+        if self.split_rest is None:
+            return ("Still checking whether Home Assistant's integration supports two rest "
+                    "times. Try again in a moment.")
+        return SPLIT_REST_NEEDS
 
     def _states_changed(self, states: dict[str, dict[str, Any]]) -> None:
         self.states = states
@@ -934,6 +1122,8 @@ class MainWindow(QMainWindow):
             dialog.live(self.charger, states)
         if self._settings_dialog is not None:
             self._settings_dialog.refresh(states)
+        if self._several_dialog is not None:
+            self._several_dialog.refresh()
         usb = read_usb(self.charger, states)
         if usb is not None and usb.active:
             self.usb_label.setText(
@@ -968,7 +1158,20 @@ class MainWindow(QMainWindow):
 
     # ----- actions -----
 
+    def start_several(self) -> None:
+        dialog = StartSeveralDialog(self)
+        self._several_dialog = dialog
+        try:
+            dialog.exec()
+        finally:
+            self._several_dialog = None
+
+    def start_preset_checked(self, slot: int, preset: Preset) -> None:
+        """Start a slot; the outcome arrives on the client's start_result signal."""
+        self.client.start_program(slot, preset.service_data(slot, self.charger.config_entry_id))
+
     def start_preset(self, slot: int, preset: Preset) -> None:
+        self.last_start[slot] = time.monotonic()
         self.client.call_service(
             "skyrc_mc5000", "start_program",
             preset.service_data(slot, self.charger.config_entry_id),
@@ -1027,7 +1230,7 @@ class MainWindow(QMainWindow):
         save_json("selection.json", self.selection)
 
     def edit_presets(self) -> None:
-        dialog = PresetDialog(self.presets, self)
+        dialog = PresetDialog(self.presets, self, split_rest=self.split_rest is not False)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.presets.presets = dialog.items
             self.presets.save()

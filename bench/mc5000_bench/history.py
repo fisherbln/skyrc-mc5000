@@ -18,7 +18,7 @@ from typing import Any
 from .charger import UNAVAILABLE, ChargerEntities, error_label
 
 ACTIVE = {"charging", "discharging", "resting"}
-RUN_KEYS = ["status", "error", "capacity", "elapsed", "chemistry", "operation"]
+RUN_KEYS = ["status", "error", "capacity", "elapsed", "chemistry", "operation", "resistance"]
 CURVE_KEYS = ["voltage", "current", "capacity", "temperature"]
 
 Points = list[tuple[float, str]]  # (unix time, state)
@@ -79,6 +79,23 @@ def _last_nonzero(points: Points, start: float, end: float) -> float | None:
     return best
 
 
+def _resistance(points: Points, start: float, end: float) -> float | None:
+    """The run's internal resistance reading.
+
+    The charger measures it as a run starts, so it may be recorded just before the
+    status changes. Only the state in force at the start counts then: an older
+    one could belong to the previous cell.
+    """
+    during = _last_nonzero(points, start, end)
+    if during is not None:
+        return during
+    at_start = next((s for t, s in reversed(points) if t <= start), None)
+    try:
+        return float(at_start) or None
+    except (TypeError, ValueError):
+        return None
+
+
 @dataclass
 class Run:
     slot: int
@@ -90,6 +107,7 @@ class Run:
     capacity: float | None = None
     elapsed_s: float | None = None
     discharged: float | None = None  # mAh out during discharge phases (cycles)
+    resistance: float | None = None  # mΩ, the charger's reading for this run
     curve: dict[str, list[tuple[float, float]]] = field(default_factory=dict)
 
     @property
@@ -140,6 +158,7 @@ def find_runs(slot: int, charger: ChargerEntities, history: dict[str, Points],
         run.chemistry = _value_at(pts("chemistry"), end)
         run.operation = _value_at(pts("operation"), end)
         run.capacity = _last_nonzero(pts("capacity"), run.start, end)
+        run.resistance = _resistance(pts("resistance"), run.start, end)
         # Capacity reached during discharge phases: the measured capacity of a cycle.
         out = None
         for t, v in numeric(pts("capacity"), run.start, end):
@@ -202,6 +221,13 @@ class Archive:
                 run.curve = {}  # summaries only; load() again for the curve
                 runs.append(run)
         return runs
+
+    def add_resistance(self, run: Run) -> None:
+        """Fill in the resistance of a run saved before 0.6.0 (it wasn't kept then)."""
+        saved = self.load(run.run_id)
+        if saved is not None and saved.resistance is None and run.resistance is not None:
+            saved.resistance = run.resistance
+            self.save(saved)
 
     def delete(self, run_id: str) -> None:
         try:

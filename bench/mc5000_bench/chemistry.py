@@ -87,6 +87,11 @@ CHARGE_A = (0.05, 3.0)
 DISCHARGE_A = (0.05, 2.0)
 CAPACITY_MAH = (100, 20000)
 
+REST_MIN = (0, 240)
+
+# Modes that both charge and discharge, so a rest can follow either one.
+SPLIT_REST_OPERATIONS = {"cycle", "refresh", "breakin"}
+
 ACTIVE_STATUSES = {"charging", "discharging", "resting"}
 
 STATUS_LABELS: dict[str, str] = {
@@ -105,6 +110,10 @@ def uses_charge(operation: str) -> bool:
 
 def uses_discharge(operation: str) -> bool:
     return operation != "charge"
+
+
+def uses_rest(operation: str) -> bool:
+    return operation == "storage" or operation in SPLIT_REST_OPERATIONS
 
 
 def label(chemistry: str | None) -> str:

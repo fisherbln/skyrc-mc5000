@@ -26,7 +26,18 @@ SETTING_ENTITIES = {
 BEEPS = ["off", "low", "medium", "high"]
 
 
-def registry() -> list[dict[str, Any]]:
+FIRMWARE = "update.skyrc_mc5000_4036_firmware"
+START_FIELDS = {
+    "config_entry_id", "slot", "battery_type", "operation", "capacity", "charge_current",
+    "discharge_current", "charge_voltage", "discharge_voltage", "storage_voltage",
+    "charge_end_current", "discharge_end_current", "rest_time", "cycle_count", "cycle_mode",
+    "restart_voltage", "delta_v", "trickle_current", "protection_temperature",
+    "protection_time",
+}
+SPLIT_REST_FIELDS = {"charge_rest_time", "discharge_rest_time"}  # integration 0.6.0+
+
+
+def registry(firmware: bool = True) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for slot in (1, 2, 3, 4):
         for key in SENSOR_KEYS:
@@ -52,6 +63,9 @@ def registry() -> list[dict[str, Any]]:
         out.append({"entity_id": f"sensor.skyrc_mc5000_4036_usb_c_{key}",
                     "platform": "skyrc_mc5000", "unique_id": f"{ADDR}_usb_{key}",
                     "config_entry_id": ENTRY})
+    if firmware:
+        out.append({"entity_id": FIRMWARE, "platform": "skyrc_mc5000",
+                    "unique_id": f"{ADDR}_firmware", "config_entry_id": ENTRY})
     out.append({"entity_id": "light.kitchen", "platform": "hue", "unique_id": "x",
                 "config_entry_id": "other"})
     return out
@@ -94,6 +108,8 @@ def sample_states() -> dict[str, dict[str, Any]]:
     for key, value in {"voltage": 15.264, "current": 2.17, "power": 33.12,
                        "energy": 0.23, "runtime": 47}.items():
         states[f"sensor.skyrc_mc5000_4036_usb_c_{key}"] = {"s": str(value), "a": {}}
+    states[FIRMWARE] = {"s": "off", "a": {"installed_version": "2.02", "latest_version": "2.02",
+                                          "release_summary": None}}
     states["button.skyrc_mc5000_4036_stop_all_slots"] = {"s": "unknown", "a": {}}
     return states
 
@@ -137,6 +153,7 @@ def sample_history(now: float) -> dict[str, list[dict[str, Any]]]:
     t1 = now - 86400
     add(3, "chemistry", t1 - 60, "liion")
     add(3, "operation", t1, "storage")
+    add(3, "resistance", t1 - 3, 24)  # measured just before the status changes
     add(3, "status", t1, "charging")
     for i in range(0, 1093, 30):
         add(3, "voltage", t1 + i, round(3.70 + 0.10 * i / 1092, 3))
@@ -148,6 +165,7 @@ def sample_history(now: float) -> dict[str, list[dict[str, Any]]]:
     t2 = now - 2850
     add(1, "chemistry", t2, "eneloop")
     add(1, "operation", t2, "charge")
+    add(1, "resistance", t2 + 5, 38)
     add(1, "status", t2, "charging")
     for i in range(0, 2851, 30):
         add(1, "voltage", t2 + i, round(1.30 + 0.112 * i / 2850, 3))
@@ -160,9 +178,14 @@ def sample_history(now: float) -> dict[str, list[dict[str, Any]]]:
 class FakeHA:
     """Runs on its own thread; records service calls and can push state changes."""
 
-    def __init__(self) -> None:
+    def __init__(self, old: bool = False) -> None:
+        """old: an integration from before firmware status and separate rest times."""
         import time as _time
 
+        self.old = old
+        self.start_fields = START_FIELDS if old else START_FIELDS | SPLIT_REST_FIELDS
+        # start_program by slot: an error reply, or None for no reply at all
+        self.start_errors: dict[str, dict[str, str] | None] = {}
         self.states = sample_states()
         self.history = sample_history(_time.time())
         self.calls: list[dict[str, Any]] = []
@@ -203,7 +226,7 @@ class FakeHA:
             mid, kind = msg.get("id"), msg.get("type")
             if kind == "config/entity_registry/list":
                 await ws.send(json.dumps({"id": mid, "type": "result", "success": True,
-                                          "result": registry()}))
+                                          "result": registry(firmware=not self.old)}))
             elif kind == "subscribe_entities":
                 await ws.send(json.dumps({"id": mid, "type": "result", "success": True,
                                           "result": None}))
@@ -214,9 +237,25 @@ class FakeHA:
             elif kind == "history/history_during_period":
                 await ws.send(json.dumps({"id": mid, "type": "result", "success": True,
                                           "result": self._history(msg)}))
+            elif kind == "get_services":
+                await ws.send(json.dumps({"id": mid, "type": "result", "success": True, "result": {
+                    "skyrc_mc5000": {"start_program": {
+                        "fields": {name: {} for name in sorted(self.start_fields)}}}}}))
             elif kind == "call_service":
                 self.calls.append(msg)
-                if self.fail_services:
+                data = msg.get("service_data") or {}
+                starting = msg.get("service") == "start_program"
+                extra = sorted(set(data) - self.start_fields) if starting else []
+                if starting and data.get("slot") in self.start_errors:
+                    error = self.start_errors[data["slot"]]
+                    if error is not None:
+                        await ws.send(json.dumps({"id": mid, "type": "result", "success": False,
+                                                  "error": error}))
+                elif extra:
+                    await ws.send(json.dumps({"id": mid, "type": "result", "success": False,
+                                              "error": {"code": "invalid_format", "message":
+                                                        f"extra keys not allowed: {extra[0]}"}}))
+                elif self.fail_services:
                     await ws.send(json.dumps({"id": mid, "type": "result", "success": False,
                                               "error": {"code": "service_validation_error",
                                                         "message": "Invalid MC5000 program: nope"}}))
@@ -245,6 +284,15 @@ class FakeHA:
             if inside:
                 out[eid] = inside
         return out
+
+    def push_attributes(self, eid: str, attributes: dict[str, Any]) -> None:
+        async def send() -> None:
+            self.states[eid]["a"].update(attributes)
+            for ws, sub in self._clients:
+                await ws.send(json.dumps({"id": sub, "type": "event", "event": {
+                    "c": {eid: {"+": {"a": attributes}}}}}))
+
+        asyncio.run_coroutine_threadsafe(send(), self._loop).result(5)
 
     def push(self, changes: dict[str, str]) -> None:
         """Change entity states and tell subscribers (compressed format)."""

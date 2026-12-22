@@ -10,7 +10,7 @@ SLOTS = (1, 2, 3, 4)
 
 # The integration builds unique IDs as "<bluetooth address>_<key>".
 _KEY = re.compile(
-    r"_(slot([1-4])_([a-z_]+)|stop_all|connection|setting_([a-z_]+)|usb_([a-z_]+))$"
+    r"_(slot([1-4])_([a-z_]+)|stop_all|connection|setting_([a-z_]+)|usb_([a-z_]+)|firmware)$"
 )
 
 UNAVAILABLE = {"unavailable", "unknown", None, ""}
@@ -29,9 +29,11 @@ class ChargerEntities:
     settings: dict[str, str] = field(default_factory=dict)
     # USB-C port sensors: "voltage", "current", "power", "energy", "runtime"
     usb: dict[str, str] = field(default_factory=dict)
+    # Firmware update entity (integration 0.4.0+)
+    firmware: str | None = None
 
     def all_ids(self) -> list[str]:
-        ids = [e for e in (self.connection, self.stop_all) if e]
+        ids = [e for e in (self.connection, self.stop_all, self.firmware) if e]
         for keys in self.slots.values():
             ids.extend(keys.values())
         ids.extend(self.settings.values())
@@ -61,6 +63,8 @@ def find_charger(registry: list[dict[str, Any]]) -> ChargerEntities:
             charger.stop_all = ent["entity_id"]
         elif m.group(1) == "connection":
             charger.connection = ent["entity_id"]
+        elif m.group(1) == "firmware":
+            charger.firmware = ent["entity_id"]
         elif m.group(4):
             charger.settings[m.group(4)] = ent["entity_id"]
         elif m.group(5):
@@ -111,6 +115,10 @@ class SlotReading:
     @property
     def active(self) -> bool:
         return self.status in {"charging", "discharging", "resting"}
+
+    @property
+    def looks_empty(self) -> bool:
+        return self.voltage is not None and self.voltage < 0.05
 
 
 def read_slot(
@@ -228,3 +236,28 @@ def read_usb(charger: ChargerEntities, states: dict[str, dict[str, Any]]) -> Usb
 
     return UsbReading(_num(st("voltage")), _num(st("current")), _num(st("power")),
                       _num(st("energy")))
+
+
+@dataclass
+class Firmware:
+    installed: str | None = None  # None until the charger has connected
+    latest: str | None = None
+    summary: str = ""
+
+    @property
+    def newer(self) -> bool:
+        # The integration reports the installed version as the latest unless
+        # SkyRC's server offered a newer one. The entity's own on/off state isn't
+        # used: it turns off when an update is skipped in Home Assistant.
+        return bool(self.installed and self.latest and self.latest != self.installed)
+
+
+def read_firmware(
+    charger: ChargerEntities, states: dict[str, dict[str, Any]]
+) -> Firmware | None:
+    """Installed and available firmware; None if the integration has no such entity."""
+    if not charger.firmware:
+        return None
+    attrs = (states.get(charger.firmware) or {}).get("attributes") or {}
+    return Firmware(attrs.get("installed_version"), attrs.get("latest_version"),
+                    str(attrs.get("release_summary") or ""))

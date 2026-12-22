@@ -22,7 +22,7 @@ charger supports.
 | Program + start (NiMH discharge) | `0x94` | ✅ |
 | Program + start (Li-ion charge, 1 A on a 21700) | `0x94` | ✅ |
 | LiFePO4 / other chemistries | `0x94` | not yet |
-| System settings read/write, USB-C PD status | `0x96` / `0x95` / `0x9B` | not yet |
+| System settings read/write, USB-C PD status (output only) | `0x96` / `0x95` / `0x9B` | ✅ |
 | Home Assistant integration through an ESPHome Bluetooth proxy (status, stop, start) | | ✅ |
 
 Tested on one MC5000 (Nov 2026) from macOS. Reports from other firmware versions and
@@ -93,6 +93,9 @@ data:
   charge_current: 1.0     # A; charge voltage defaults to the chemistry max (4.20 V)
 ```
 
+Modes that both charge and discharge can rest for different times after each:
+`charge_rest_time` and `discharge_rest_time` (minutes) override `rest_time`.
+
 Programs are validated before anything is sent: the charge voltage can't exceed the
 chemistry's maximum, currents are capped at 3 A charge / 2 A discharge, and the operation
 must exist for the chemistry. The integration uses the MC5000 support in
@@ -104,8 +107,8 @@ the `skyrc-ble` package.
 
 [`bench/`](bench/) holds **MC5000 Bench**, a touch-friendly desktop app that
 controls the charger through Home Assistant (it never takes the Bluetooth link
-away from HA): live slot readings, a preset picker per slot, editable presets and
-the last result of each run. Install it with
+away from HA): live slot readings, a preset picker per slot, starting several slots
+at once, editable presets you can export and import, and the last result of each run. Install it with
 `pipx install "git+https://github.com/fisherbln/skyrc-mc5000.git#subdirectory=bench"`;
 see [bench/README.md](bench/README.md).
 

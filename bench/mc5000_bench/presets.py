@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import shutil
 from dataclasses import asdict, dataclass, field, fields
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +35,29 @@ class Preset:
     protection_temperature: int = 60  # °C
     protection_time: int = 0  # minutes, 0 = charger default
     restart_voltage: int = 0  # mV, lithium recharge threshold, 0 = off
+    # Separate rests (minutes) after charging and discharging; None = rest_time.
+    charge_rest_time: int | None = None
+    discharge_rest_time: int | None = None
+
+    def rests(self) -> tuple[int, int]:
+        """Minutes of rest after charging and after discharging."""
+        charge = self.rest_time if self.charge_rest_time is None else self.charge_rest_time
+        discharge = (
+            self.rest_time if self.discharge_rest_time is None else self.discharge_rest_time
+        )
+        return charge, discharge
+
+    def set_rests(self, charge: int, discharge: int) -> None:
+        self.rest_time = charge
+        same = charge == discharge
+        self.charge_rest_time = None if same else charge
+        self.discharge_rest_time = None if same else discharge
+
+    @property
+    def splits_rest(self) -> bool:
+        """Needs the integration's separate rest fields (0.6.0 or later)."""
+        charge, discharge = self.rests()
+        return self.operation in chem.SPLIT_REST_OPERATIONS and charge != discharge
 
     def problems(self) -> list[str]:
         """Reasons the preset can't be sent; empty when it is fine."""
@@ -81,8 +106,9 @@ class Preset:
                              ("Discharge end current", self.discharge_end_current)):
             if not 10 <= value <= 1000:
                 out.append(f"{label} must be 10–1000 mA.")
-        if not 0 <= self.rest_time <= 240:
-            out.append("Rest time must be 0–240 min.")
+        lo, hi = chem.REST_MIN
+        if not all(lo <= rest <= hi for rest in (self.rest_time, *self.rests())):
+            out.append(f"Rest time must be {lo}–{hi} min.")
         if not 0 <= self.delta_v <= 20:
             out.append("ΔV must be 0–20 mV.")
         if not 0 <= self.trickle_current <= 300 or self.trickle_current % 10:
@@ -95,12 +121,17 @@ class Preset:
             out.append("Restart voltage must be below the full-charge voltage.")
         return out
 
-    def summary(self) -> str:
-        parts = [chem.label(self.battery_type), chem.operation_label(self.operation)]
+    def currents(self) -> list[str]:
+        parts = []
         if chem.uses_charge(self.operation):
             parts.append(f"chg {self.charge_current:g} A")
         if chem.uses_discharge(self.operation):
             parts.append(f"dchg {self.discharge_current:g} A")
+        return parts
+
+    def summary(self) -> str:
+        parts = [chem.label(self.battery_type), chem.operation_label(self.operation)]
+        parts.extend(self.currents())
         if self.operation == "storage":
             mv = self.storage_voltage or chem.STORAGE_MV.get(self.battery_type)
             if mv:
@@ -114,6 +145,8 @@ class Preset:
 
     def service_data(self, slot: int, config_entry_id: str | None = None) -> dict[str, Any]:
         """Data for the skyrc_mc5000.start_program service."""
+        charge_rest, discharge_rest = self.rests()
+        split = self.splits_rest
         data: dict[str, Any] = {
             "slot": str(slot),
             "battery_type": self.battery_type,
@@ -134,7 +167,8 @@ class Preset:
         data.update({
             "charge_end_current": int(self.charge_end_current),
             "discharge_end_current": int(self.discharge_end_current),
-            "rest_time": int(self.rest_time),
+            "rest_time": int(charge_rest if split or charge_rest == discharge_rest
+                             else self.rest_time),
             "delta_v": int(self.delta_v),
             "trickle_current": int(self.trickle_current),
             "protection_temperature": int(self.protection_temperature),
@@ -145,6 +179,10 @@ class Preset:
             data["cycle_mode"] = self.cycle_mode
         if self.restart_voltage:
             data["restart_voltage"] = int(self.restart_voltage)
+        # Integration 0.6.0+; only sent when the two rests really differ.
+        if split:
+            data["charge_rest_time"] = int(charge_rest)
+            data["discharge_rest_time"] = int(discharge_rest)
         if config_entry_id:
             data["config_entry_id"] = config_entry_id
         return data
@@ -196,6 +234,19 @@ class PresetStore:
             json.dumps({"presets": [asdict(p) for p in self.presets]}, indent=2) + "\n"
         )
         tmp.replace(self.path)
+
+    def backup(self) -> Path | None:
+        """Copy the saved presets next to the original, under a dated name."""
+        if not self.path.exists():
+            return None
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        target = self.path.with_name(f"{self.path.stem}-backup-{stamp}.json")
+        n = 2
+        while target.exists():
+            target = self.path.with_name(f"{self.path.stem}-backup-{stamp}-{n}.json")
+            n += 1
+        shutil.copy2(self.path, target)
+        return target
 
     def names(self) -> list[str]:
         return [p.name for p in self.presets]

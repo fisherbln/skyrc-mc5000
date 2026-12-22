@@ -344,6 +344,14 @@
           "name": "Rest time",
           "description": "Rest between charge and discharge steps."
         },
+        "charge_rest_time": {
+          "name": "Rest after charge",
+          "description": "Rest after each charge step. Defaults to the rest time."
+        },
+        "discharge_rest_time": {
+          "name": "Rest after discharge",
+          "description": "Rest after each discharge step. Defaults to the rest time."
+        },
         "cycle_count": {
           "name": "Cycles",
           "description": ""

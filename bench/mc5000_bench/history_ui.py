@@ -162,6 +162,10 @@ class HistoryService(QObject):
                 found.extend(find_runs(slot, charger, history, self._runs_now,
                                        self._elapsed_unit_s()))
             self.runs_ready.emit(merge_runs(found, archived), "")
+            without = {r.run_id for r in archived if r.resistance is None}
+            for run in found:
+                if run.resistance is not None and run.run_id in without:
+                    self.archive.add_resistance(run)
             self._queue = [r for r in found if r.end is not None and not self.archive.has(r.run_id)]
             self._archive_next()
             return
@@ -209,6 +213,8 @@ def run_title(run: Run) -> str:
         bits.append(capacity_text(run))
     if run.duration_s:
         bits.append(format_elapsed(run.duration_s))
+    if run.resistance:
+        bits.append(f"{run.resistance:.0f} mΩ")
     return f"{when} · " + " · ".join(bits)
 
 

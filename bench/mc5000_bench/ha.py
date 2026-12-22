@@ -19,6 +19,30 @@ from .charger import ChargerEntities, find_charger
 
 _LOG = logging.getLogger(__name__)
 
+# How sending a program to one slot went.
+STARTED, REFUSED, UNSURE = "started", "refused", "unsure"
+
+# Home Assistant turned the request down before anything went to the charger.
+_NOT_SENT_CODES = {"service_validation_error", "invalid_format", "not_found", "unauthorized"}
+_NOT_SENT_MESSAGES = ("released for the SkyRC app", "is not in range", "Could not connect to",
+                      "No loaded SkyRC MC5000")
+
+
+def start_outcome(result: dict[str, Any]) -> tuple[str, str]:
+    """(outcome, message) for a start_program reply.
+
+    The library reports a refusal and a missing reply with the same error, so
+    unless Home Assistant clearly never sent the program it counts as unsure: the
+    slot may be running.
+    """
+    if result.get("success"):
+        return STARTED, ""
+    error = result.get("error") or {}
+    message = str(error.get("message") or "Home Assistant refused the request")
+    if error.get("code") in _NOT_SENT_CODES or any(m in message for m in _NOT_SENT_MESSAGES):
+        return REFUSED, message
+    return UNSURE, message
+
 
 def websocket_url(base_url: str) -> str:
     url = base_url.strip().rstrip("/")
@@ -66,6 +90,7 @@ class HaClient(QObject):
     states_changed = Signal(object)  # dict entity_id -> {"state", "attributes"}
     service_failed = Signal(str)  # message for the user
     response = Signal(str, object, str)  # key, result (None on failure), error message
+    start_result = Signal(int, str, str)  # slot, STARTED/REFUSED/UNSURE, message
 
     def __init__(self) -> None:
         super().__init__()
@@ -113,6 +138,26 @@ class HaClient(QObject):
                 self.response.emit(key, result.get("result"), "")
             else:
                 self.response.emit(key, None, (result.get("error") or {}).get("message", "failed"))
+
+        asyncio.run_coroutine_threadsafe(go(), self._loop)
+
+    def start_program(self, slot: int, data: dict[str, Any], timeout: float = 60) -> None:
+        """Start one slot; how it went arrives on the start_result signal."""
+        async def go() -> None:
+            if self._ws is None:
+                self.start_result.emit(slot, REFUSED, "Not connected to Home Assistant")
+                return
+            try:
+                result = await self._request({
+                    "type": "call_service", "domain": "skyrc_mc5000",
+                    "service": "start_program", "service_data": data,
+                }, timeout)
+            except TimeoutError:
+                self.start_result.emit(slot, UNSURE, "Home Assistant didn't answer in time")
+            except Exception as err:  # noqa: BLE001 - it may have been sent already
+                self.start_result.emit(slot, UNSURE, str(err) or err.__class__.__name__)
+            else:
+                self.start_result.emit(slot, *start_outcome(result))
 
         asyncio.run_coroutine_threadsafe(go(), self._loop)
 

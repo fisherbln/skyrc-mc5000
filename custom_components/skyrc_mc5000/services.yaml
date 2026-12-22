@@ -55,6 +55,12 @@ start_program:
       default: 10
       selector:
         number: { min: 0, max: 240, unit_of_measurement: min, mode: box }
+    charge_rest_time:
+      selector:
+        number: { min: 0, max: 240, unit_of_measurement: min, mode: box }
+    discharge_rest_time:
+      selector:
+        number: { min: 0, max: 240, unit_of_measurement: min, mode: box }
     cycle_count:
       default: 1
       selector:

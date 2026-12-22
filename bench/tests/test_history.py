@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import time
 
@@ -51,6 +52,9 @@ def test_find_runs():
     (live,) = runs[1]
     assert live.end is None and live.outcome == "Running"
     assert runs[4] == []
+    assert storage.resistance == 24  # measured just before the run's first status
+    assert live.resistance == 38
+    assert ebl.resistance is None
     curve = curve_for(ebl, charger, history)
     assert len(curve["voltage"]) > 100
     assert curve["voltage"][0][1] == pytest.approx(1.49)
@@ -207,3 +211,40 @@ def test_curve_fetched_once_more_after_a_run_ends(qapp, tmp_path):
 
 class SimpleReading:
     active = False
+
+
+def test_resistance_never_comes_from_the_previous_cell():
+    charger = find_charger(registry())
+    st = "sensor.skyrc_mc5000_4036_slot_4_status"
+    res = "sensor.skyrc_mc5000_4036_slot_4_resistance"
+    raw = {st: [{"s": "standby", "lu": 0}, {"s": "charging", "lu": 1000}, {"s": "done", "lu": 2000}],
+           res: [{"s": "55", "lu": 10}, {"s": "unknown", "lu": 500}]}  # cell taken out at 500
+    (run,) = find_runs(4, charger, parse_history(raw), 3000)
+    assert run.resistance is None
+    raw[res].append({"s": "41", "lu": 1004})
+    (run,) = find_runs(4, charger, parse_history(raw), 3000)
+    assert run.resistance == 41
+    from mc5000_bench.history_ui import run_title
+    assert run_title(run).endswith("41 mΩ")
+
+
+def test_saved_runs_without_resistance_are_filled_in(qapp, tmp_path):
+    """Runs saved by 0.5.x get their resistance while HA still remembers it."""
+    from mc5000_bench import app as appmod
+    from mc5000_bench.config import Settings, save_settings
+
+    ha = FakeHA()
+    (storage,) = find_runs(3, find_charger(registry()), parse_history(ha.history), time.time())
+    old = Run(3, storage.start, storage.end, "liion", "storage", "Done", 342, 1092,
+              curve={"voltage": [(storage.start, 3.7), (storage.end, 3.8)]})
+    archive = Archive()
+    archive.save(old)
+    path = archive.root / f"{old.run_id}.json"
+    raw = json.loads(path.read_text())
+    del raw["resistance"]  # as 0.5.x wrote it
+    path.write_text(json.dumps(raw))
+    save_settings(Settings(ha.url, TOKEN))
+    window = appmod.MainWindow()
+    assert wait_for(qapp, lambda: archive.load(old.run_id).resistance == 24)
+    assert archive.load(old.run_id).curve == old.curve  # nothing else changed
+    window.close()

@@ -66,6 +66,7 @@ SEND_COMMAND_SCHEMA = vol.Schema(
 _current = vol.All(vol.Coerce(float), vol.Range(min=0, max=3.0))
 _mv = vol.All(vol.Coerce(int), vol.Range(min=500, max=4400))
 _ma = vol.All(vol.Coerce(int), vol.Range(min=0, max=3000))
+_rest = vol.All(vol.Coerce(int), vol.Range(min=0, max=999))
 
 # Cycle order, as the charger's cycle_type byte (from the SkyRC app's own code).
 CYCLE_MODES = {"charge_discharge": 0, "discharge_charge": 1}
@@ -84,7 +85,10 @@ START_PROGRAM_SCHEMA = vol.Schema(
         vol.Optional("storage_voltage"): _mv,
         vol.Optional("charge_end_current", default=100): _ma,
         vol.Optional("discharge_end_current", default=100): _ma,
-        vol.Optional("rest_time", default=10): vol.All(vol.Coerce(int), vol.Range(min=0, max=999)),
+        vol.Optional("rest_time", default=10): _rest,
+        # Each falls back to rest_time, so calls that only send that are unchanged.
+        vol.Optional("charge_rest_time"): _rest,
+        vol.Optional("discharge_rest_time"): _rest,
         vol.Optional("cycle_count", default=1): vol.All(vol.Coerce(int), vol.Range(min=1, max=99)),
         vol.Optional("cycle_mode", default="charge_discharge"): vol.In(list(CYCLE_MODES)),
         vol.Optional("restart_voltage", default=0): vol.All(vol.Coerce(int), vol.Range(min=0, max=4400)),
@@ -119,8 +123,12 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 storage_voltage=call.data.get("storage_voltage", 0),
                 charge_end_current=call.data["charge_end_current"],
                 discharge_end_current=call.data["discharge_end_current"],
-                charge_rest_time=call.data["rest_time"],
-                discharge_rest_time=call.data["rest_time"],
+                charge_rest_time=call.data.get(
+                    "charge_rest_time", call.data["rest_time"]
+                ),
+                discharge_rest_time=call.data.get(
+                    "discharge_rest_time", call.data["rest_time"]
+                ),
                 cycle_count=call.data["cycle_count"],
                 cycle_type=CYCLE_MODES[call.data["cycle_mode"]],
                 maintenance_voltage=call.data["restart_voltage"],
