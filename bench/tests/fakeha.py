@@ -190,6 +190,8 @@ class FakeHA:
         self.history = sample_history(_time.time())
         self.calls: list[dict[str, Any]] = []
         self.fail_services = False
+        self.integration_ready = True  # False: get_services doesn't list it yet
+        self.service_questions = 0
         # skyrc_mc5000.get_history replies by slot (missing = no curve)
         self.charger_curves: dict[str, dict] = {}
         self._loop = asyncio.new_event_loop()
@@ -238,9 +240,11 @@ class FakeHA:
                 await ws.send(json.dumps({"id": mid, "type": "result", "success": True,
                                           "result": self._history(msg)}))
             elif kind == "get_services":
+                self.service_questions += 1
                 await ws.send(json.dumps({"id": mid, "type": "result", "success": True, "result": {
                     "skyrc_mc5000": {"start_program": {
-                        "fields": {name: {} for name in sorted(self.start_fields)}}}}}))
+                        "fields": {name: {} for name in sorted(self.start_fields)}}}}
+                    if self.integration_ready else {"homeassistant": {}}}))
             elif kind == "call_service":
                 self.calls.append(msg)
                 data = msg.get("service_data") or {}

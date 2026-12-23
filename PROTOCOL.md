@@ -112,8 +112,8 @@ The app refuses charge voltages above the default column.
 | 10–11 | discharge cutoff voltage, mV | chemistry default |
 | 12–13 | charge termination current, mA | 100 |
 | 14–15 | discharge termination current, mA (0 → discharge current) | 100 |
-| 16–17 | rest after charge, min | 10 |
-| 18–19 | rest after discharge, min | 10 |
+| 16–17 | rest after charge, min (hardware-verified 2026-12-22) | 10 |
+| 18–19 | rest after discharge, min (hardware-verified 2026-12-22) | 10 |
 | 20 | cycle count | 1 |
 | 21 | cycle mode | 0 |
 | 22 | NiMH −ΔV, mV | 6 |

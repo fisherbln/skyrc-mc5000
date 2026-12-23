@@ -82,12 +82,32 @@ STORAGE_MV: dict[str, int] = {
     "naion": 3500,
 }
 
-# Limits the integration's start_program service accepts.
-CHARGE_A = (0.05, 3.0)
-DISCHARGE_A = (0.05, 2.0)
-CAPACITY_MAH = (100, 20000)
+# Discharge cutoffs the charger offers (mV), from its manual. It doesn't refuse
+# others: a NiMH cutoff of 1.25 V was ignored and the cell discharged below it.
+CUTOFF_MV: dict[str, tuple[int, int]] = {
+    "liion": (2900, 3300),
+    "liion_hv": (2600, 3800),
+    "lifepo4": (2600, 3000),
+    "nimh": (600, 1000),
+    "nicd": (600, 1000),
+    "eneloop": (600, 1000),
+    "nizn": (900, 1600),
+    "ram": (500, 1300),
+    "lto": (1500, 2300),
+    "naion": (1500, 3500),
+}
 
-REST_MIN = (0, 240)
+# The integration takes at most 3 A for charging; the charger itself goes to 5 A.
+CHARGE_A = (0.05, 3.0)
+# The rest are the manual's own ranges.
+DISCHARGE_A = (0.05, 2.0)
+CAPACITY_MAH = (100, 10000)
+END_MA = (10, 990)
+REST_MIN = (1, 120)
+CYCLES = (1, 3)
+DELTA_MV = (3, 12)
+TRICKLE_MA = (50, 300)  # or 0, off
+TIME_LIMIT_MIN = (30, 1440)  # or 0, the charger's default
 
 # Modes that both charge and discharge, so a rest can follow either one.
 SPLIT_REST_OPERATIONS = {"cycle", "refresh", "breakin"}
@@ -110,6 +130,18 @@ def uses_charge(operation: str) -> bool:
 
 def uses_discharge(operation: str) -> bool:
     return operation != "charge"
+
+
+def sets_currents(operation: str) -> bool:
+    """Break-in works its currents out from the capacity (0.1C and 0.2C)."""
+    return operation != "breakin"
+
+
+def capacity_hint(operation: str) -> str:
+    if operation == "breakin":
+        return "Break-in: enter the printed capacity. The charger sets its currents from it."
+    return ("The slot stops at this many mAh, even if it isn't finished. "
+            "Set it 20–30% above the printed capacity.")
 
 
 def uses_rest(operation: str) -> bool:

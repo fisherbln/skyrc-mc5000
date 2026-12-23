@@ -3,6 +3,20 @@
 Releases of the `skyrc_mc5000` integration. A release is published automatically when
 the version in `custom_components/skyrc_mc5000/manifest.json` changes on main.
 
+## v0.6.1
+
+**Integration**
+- Reads the charger every 5 seconds instead of 10, so a new battery or a started program shows up sooner. The charger itself measures an idle slot's voltage only about every 20 seconds. Expect up to twice as many recorded values during a run.
+- The description of `capacity` says what it does: the slot stops there, even if it isn't finished.
+
+**MC5000 Bench 0.6.1**
+- Start several: change the capacity and currents right there. If you do, it asks whether to save them as a new preset or in the current one, and then asks for the usual confirmation. An Edit presets button opens the editor without losing the slots you ticked.
+- After starting several slots, each slot's card shows the preset it was started with. Before, its Start button would have sent the old one.
+- Presets are held to the ranges in the charger's manual: capacity 100–10,000 mAh, a discharge cutoff range per battery type, 1–3 cycles, rests of 1–120 minutes, end currents of 10–990 mA, −ΔV of 3–12 mV, trickle 50–300 mA or off, time limit 30–1440 minutes or the charger's default. The charger can accept a value outside them and then not follow it: with a 1.25 V NiMH cutoff the cell simply discharged past it. Presets you already have load unchanged; one outside the ranges says what to fix before it can start.
+- The capacity field explains that it stops the run, and that break-in needs the printed capacity instead. Break-in no longer shows currents, because the charger sets them itself.
+- "Show advanced settings" is always in view in the Presets window, which is also taller.
+- If Home Assistant is still starting when the app connects, the app asks again which rest times the integration takes. Before, it stayed on the single rest until you restarted it.
+
 ## v0.6.0
 
 **Integration**

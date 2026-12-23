@@ -15,15 +15,19 @@ Assistant's WebSocket API, so you can use it alongside the dashboard.
 - Four slot cards with live voltage, current, mAh, time and internal resistance.
 - A preset picker on every slot: pick "Eneloop charge" or "Li-ion storage", press
   Start, confirm.
-- **Start several:** one preset on the slots you tick, with one confirmation. Running
-  and unavailable slots can't be ticked. Each slot gets its own start command, so if
+- **Start several:** one preset on the slots you tick, with one confirmation. You can
+  change the capacity and currents there; it then asks whether to save them as a new
+  preset or in the current one. Running and unavailable slots can't be ticked. Each slot gets its own start command, so if
   one fails the others still start, and the window says which failed and why. "Not
   confirmed" means the charger didn't acknowledge the start and the slot may be
   running: look at the charger before trying again.
 - Presets you can add, copy, reorder and edit (battery type, mode, currents,
   capacity, storage voltage, discharge cutoff, cycles and cycle order). The modes
   offered follow what the charger allows for each chemistry, and values are
-  limited to what the integration accepts.
+  limited to the ranges in the charger's manual (charging to the integration's 3 A).
+- **Capacity is a safety cut-off:** the slot stops at that many mAh, even if it isn't
+  finished. Set it 20–30% above the printed capacity. Only break-in needs the printed
+  capacity itself, because the charger sets its currents from it.
 - Advanced settings per preset: charge voltage (e.g. 4.10 V for longer Li-ion
   life), end currents, rest between phases (separate rests after charging and
   discharging for cycle, refresh and break-in), −ΔV and trickle for NiMH,
@@ -38,7 +42,7 @@ Assistant's WebSocket API, so you can use it alongside the dashboard.
   latest run, updating live. Touch or drag to read values at any moment. With
   integration 0.5.0+, a running slot's voltage comes from the charger's own memory
   (one sample a second early on, thinning to about every 16 s by the end of an
-  hour-long run; HA polls every 10 s), and that detail is kept in the saved run.
+  hour-long run; HA polls every 5 s, or 10 s before 0.6.1), and that detail is kept in the saved run.
 - **History:** every run from Home Assistant's recorded history, even ones that
   ran while the app was closed, with its result (Done, Stopped or the charger's
   error), final mAh and time, internal resistance and its curve. The charger zeroes its mAh counter

@@ -460,3 +460,9 @@ async def test_get_history(hass: HomeAssistant, mock_charger, aioclient_mock) ->
         DOMAIN, "get_history", {"slot": "3"}, blocking=True, return_response=True
     )
     assert reply["available"] is False and reply["voltages"] == []
+
+
+async def test_polls_every_five_seconds(hass: HomeAssistant, mock_charger) -> None:
+    await _setup(hass)
+    coordinator = hass.config_entries.async_entries(DOMAIN)[0].runtime_data
+    assert coordinator.update_interval.total_seconds() == 5

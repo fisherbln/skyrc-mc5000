@@ -91,38 +91,56 @@ class Preset:
                     "Storage voltage must be between 2.00 V and "
                     f"{chem.MAX_CHARGE_MV[self.battery_type] / 1000:.2f} V."
                 )
-        if self.discharge_voltage is not None and not (
-            500 <= self.discharge_voltage < chem.MAX_CHARGE_MV[self.battery_type]
-        ):
-            out.append("Discharge cutoff is out of range for this battery type.")
-        if not 1 <= self.cycle_count <= 99:
-            out.append("Cycles must be 1–99.")
         top = chem.MAX_CHARGE_MV[self.battery_type]
+        if self.discharge_voltage is not None:
+            lo, hi = chem.CUTOFF_MV[self.battery_type]
+            if self.operation in ("charge", "storage"):
+                lo, hi = 500, top - 1  # not used to end the run, so only what can be sent
+            if not lo <= self.discharge_voltage <= hi:
+                out.append(f"Discharge cutoff must be {lo / 1000:.2f}–{hi / 1000:.2f} V "
+                           f"for {chem.label(self.battery_type)}.")
         if self.charge_voltage is not None and not 1000 <= self.charge_voltage <= top:
             out.append(f"Charge voltage can't be above {top / 1000:.2f} V for this battery.")
         if self.cycle_mode not in chem.CYCLE_MODES:
             out.append("Unknown cycle order.")
-        for label, value in (("Charge end current", self.charge_end_current),
-                             ("Discharge end current", self.discharge_end_current)):
-            if not 10 <= value <= 1000:
-                out.append(f"{label} must be 10–1000 mA.")
-        lo, hi = chem.REST_MIN
-        if not all(lo <= rest <= hi for rest in (self.rest_time, *self.rests())):
-            out.append(f"Rest time must be {lo}–{hi} min.")
-        if not 0 <= self.delta_v <= 20:
-            out.append("ΔV must be 0–20 mV.")
-        if not 0 <= self.trickle_current <= 300 or self.trickle_current % 10:
-            out.append("Trickle current must be 0–300 mA in 10 mA steps.")
+        # Below, a setting only counts in the modes that use it, so a leftover value
+        # in an older preset doesn't stop it from being used.
+        charges, discharges = chem.uses_charge(self.operation), chem.uses_discharge(self.operation)
+        nickel_charge = charges and self.battery_type in chem.NICKEL
+
+        def check(label: str, value: int, limits: tuple[int, int], unit: str,
+                  used: bool, zero: str = "") -> None:
+            lo, hi = limits
+            if used and not lo <= value <= hi and not (zero and value == 0):
+                out.append(f"{label} must be {lo}–{hi}{unit}{f', or 0 for {zero}' if zero else ''}.")
+
+        check("Cycles", self.cycle_count, chem.CYCLES, "", self.operation == "cycle")
+        check("Charge end current", self.charge_end_current, chem.END_MA, " mA", charges)
+        check("Discharge end current", self.discharge_end_current, chem.END_MA, " mA", discharges)
+        rests = self.rests() if self.operation in chem.SPLIT_REST_OPERATIONS else (self.rest_time,)
+        for rest in rests:
+            check("Rest time", rest, chem.REST_MIN, " min", chem.uses_rest(self.operation))
+        check("−ΔV", self.delta_v, chem.DELTA_MV, " mV", nickel_charge)
+        check("Trickle current", self.trickle_current, chem.TRICKLE_MA, " mA", nickel_charge, "off")
+        check("Time limit", self.protection_time, chem.TIME_LIMIT_MIN, " min", True,
+              "the charger's default")
+        # What the integration can send at all, whether or not the mode uses it.
+        if not (1 <= self.cycle_count <= 99 and 0 <= self.charge_end_current <= 3000
+                and 0 <= self.discharge_end_current <= 3000 and 0 <= self.delta_v <= 20
+                and 0 <= self.trickle_current <= 300 and self.trickle_current % 10 == 0
+                and all(0 <= rest <= 999 for rest in (self.rest_time, *self.rests()))):
+            out = out or ["Trickle current goes in 10 mA steps." if self.trickle_current % 10
+                          else "An advanced setting this mode doesn't use is out of range."]
         if not 20 <= self.protection_temperature <= 71:
             out.append("Temperature limit must be 20–71 °C.")
-        if not 0 <= self.protection_time <= 1440:
-            out.append("Time limit must be 0–1440 min.")
         if self.restart_voltage and not 1000 <= self.restart_voltage < top:
             out.append("Restart voltage must be below the full-charge voltage.")
-        return out
+        return list(dict.fromkeys(out))  # two rests can give the same message twice
 
     def currents(self) -> list[str]:
         parts = []
+        if not chem.sets_currents(self.operation):
+            return parts
         if chem.uses_charge(self.operation):
             parts.append(f"chg {self.charge_current:g} A")
         if chem.uses_discharge(self.operation):

@@ -310,7 +310,7 @@
         },
         "capacity": {
           "name": "Capacity",
-          "description": "Battery capacity."
+          "description": "The slot stops at this many mAh, even if it isn't finished, so set it 20–30% above the printed capacity. For break-in, enter the printed capacity: the charger sets its currents from it."
         },
         "charge_current": {
           "name": "Charge current",

@@ -316,8 +316,23 @@ class SlotCard(QFrame):
         self.main.show_curve(self.slot)
 
 
+# First wait before asking Home Assistant again what start_program accepts.
+SERVICES_RETRY_S = 5
+
 SPLIT_REST_NEEDS = ("Two different rest times need the skyrc_mc5000 integration 0.6.0 or later "
                     "in Home Assistant: update it, or make both rests the same.")
+
+
+def fit_to_screen(dialog: QWidget, width: int, height: int) -> None:
+    """Open at this size, or smaller when the screen has less room."""
+    room = (dialog.parentWidget() or dialog).screen().availableGeometry()
+    dialog.resize(min(width, room.width() - 40), min(height, room.height() - 60))
+
+
+def show_value(box: QSpinBox | QDoubleSpinBox, value: float, lo: float, hi: float) -> None:
+    """Limit a field to lo–hi, but still show an older preset's value outside that."""
+    box.setRange(min(lo, value), max(hi, value))
+    box.setValue(value)
 
 
 def documents_dir() -> str:
@@ -329,7 +344,7 @@ class PresetDialog(QDialog):
     """Add, change and delete presets."""
 
     def __init__(self, store: PresetStore, parent: QWidget | None = None,
-                 split_rest: bool = True) -> None:
+                 split_rest: bool = True, select: str | None = None) -> None:
         super().__init__(parent)
         self.store = store
         # Whether Home Assistant's integration takes two rest times (0.6.0+).
@@ -337,7 +352,7 @@ class PresetDialog(QDialog):
         self._two_rests = False
         self._imported = False
         self.setWindowTitle("Presets")
-        self.resize(1100, 700)
+        fit_to_screen(self, 1100, 920)
         self.items = [Preset(**asdict(p)) for p in store.presets]
         self._loading = False
 
@@ -395,7 +410,7 @@ class PresetDialog(QDialog):
         cutoff_row.addWidget(self.cutoff)
         cutoff_row.addWidget(self.cutoff_default)
         self.cycles = QSpinBox()
-        self.cycles.setRange(1, 99)
+        self.cycles.setRange(*chem.CYCLES)
         self.note = QLineEdit()
         form.addRow("Name", self.name)
         form.addRow("Battery type", self.battery)
@@ -403,6 +418,10 @@ class PresetDialog(QDialog):
         form.addRow("Charge current", self.charge)
         form.addRow("Discharge current", self.discharge)
         form.addRow("Capacity", self.capacity)
+        self.capacity_hint = QLabel("")
+        self.capacity_hint.setObjectName("muted")
+        self.capacity_hint.setWordWrap(True)
+        form.addRow("", self.capacity_hint)
         form.addRow("Storage voltage", self.storage)
         form.addRow("Discharge cutoff", cutoff_row)
         self.cycle_mode = QComboBox()
@@ -433,15 +452,15 @@ class PresetDialog(QDialog):
         charge_v_row = QHBoxLayout()
         charge_v_row.addWidget(self.charge_v)
         charge_v_row.addWidget(self.charge_v_default)
-        self.charge_end = spin(10, 1000, 10, " mA")
-        self.discharge_end = spin(10, 1000, 10, " mA")
+        self.charge_end = spin(*chem.END_MA, 10, " mA")
+        self.discharge_end = spin(*chem.END_MA, 10, " mA")
         self.rest = spin(*chem.REST_MIN, 1, " min")
         self.rest_charge = spin(*chem.REST_MIN, 1, " min")
         self.rest_discharge = spin(*chem.REST_MIN, 1, " min")
-        self.delta_v = spin(0, 20, 1, " mV")
+        self.delta_v = spin(*chem.DELTA_MV, 1, " mV")
         self.trickle = spin(0, 300, 10, " mA")
         self.max_temp = spin(20, 71, 1, " °C")
-        self.time_limit = spin(0, 1440, 10, " min")
+        self.time_limit = spin(0, 1440, 30, " min")
         self.time_limit.setSpecialValueText("Charger default")
         self.restart = spin(0, 4.3, 0.01, " V", 2)
         self.restart.setSpecialValueText("Off")
@@ -458,20 +477,20 @@ class PresetDialog(QDialog):
         adv.addRow("Restart below", self.restart)
         self.adv = adv
         self.adv_box.hide()
-        self.show_adv.toggled.connect(self.adv_box.setVisible)
+        self.show_adv.toggled.connect(self._show_advanced)
 
         form_box = QWidget()
         form_layout = QVBoxLayout(form_box)
         form_layout.setContentsMargins(0, 0, 12, 0)
         form_layout.addLayout(form)
-        form_layout.addWidget(self.show_adv)
         form_layout.addWidget(self.adv_box)
         form_layout.addStretch()
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setWidget(form_box)
-        right.addWidget(scroll, 1)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setWidget(form_box)
+        right.addWidget(self.scroll, 1)
+        right.addWidget(self.show_adv)  # below the scrolling part, so it's always in view
         self.problems = QLabel("")
         self.problems.setObjectName("error")
         self.problems.setWordWrap(True)
@@ -502,9 +521,23 @@ class PresetDialog(QDialog):
 
         self._fill_list()
         if self.items:
-            self.list.setCurrentRow(0)
+            names = [p.name for p in self.items]
+            self.list.setCurrentRow(names.index(select) if select in names else 0)
         else:
             self._enable_form(False)
+
+    def set_split_rest(self, split_rest: bool) -> None:
+        """Home Assistant has said what it takes while the window was open."""
+        if split_rest != self.split_rest:
+            self.split_rest = split_rest
+            self._update_visibility()
+            self._show_problems()
+
+    def _show_advanced(self, on: bool) -> None:
+        self.adv_box.setVisible(on)
+        if on:  # bring the section into view once it has been laid out
+            QTimer.singleShot(0, self, lambda: self.scroll.verticalScrollBar().setValue(
+                self.adv_box.y() - 8))
 
     def _fill_list(self, keep: int | None = None) -> None:
         self.list.blockSignals(True)
@@ -537,25 +570,24 @@ class PresetDialog(QDialog):
         self._fill_operations(preset.battery_type, preset.operation)
         self.charge.setValue(preset.charge_current)
         self.discharge.setValue(preset.discharge_current)
-        self.capacity.setValue(preset.capacity)
+        show_value(self.capacity, preset.capacity, *chem.CAPACITY_MAH)
         self.storage.setValue(
             (preset.storage_voltage or chem.STORAGE_MV.get(preset.battery_type, 3800)) / 1000
         )
         self.cutoff_default.setChecked(preset.discharge_voltage is None)
-        self.cutoff.setValue(
-            (preset.discharge_voltage or chem.DISCHARGE_MV[preset.battery_type]) / 1000
-        )
-        self.cycles.setValue(preset.cycle_count)
+        self._show_cutoff(preset.discharge_voltage or chem.DISCHARGE_MV[preset.battery_type],
+                          preset.battery_type)
+        show_value(self.cycles, preset.cycle_count, *chem.CYCLES)
         self.cycle_mode.setCurrentIndex(max(0, self.cycle_mode.findData(preset.cycle_mode)))
         self.note.setText(preset.note)
         top = chem.MAX_CHARGE_MV[preset.battery_type]
         self.charge_v.setMaximum(top / 1000)
         self.charge_v_default.setChecked(preset.charge_voltage is None)
         self.charge_v.setValue((preset.charge_voltage or top) / 1000)
-        self.charge_end.setValue(preset.charge_end_current)
-        self.discharge_end.setValue(preset.discharge_end_current)
+        show_value(self.charge_end, preset.charge_end_current, *chem.END_MA)
+        show_value(self.discharge_end, preset.discharge_end_current, *chem.END_MA)
         self._show_rests(preset)
-        self.delta_v.setValue(preset.delta_v)
+        show_value(self.delta_v, preset.delta_v, *chem.DELTA_MV)
         self.trickle.setValue(preset.trickle_current)
         self.max_temp.setValue(preset.protection_temperature)
         self.time_limit.setValue(preset.protection_time)
@@ -567,9 +599,13 @@ class PresetDialog(QDialog):
 
     def _show_rests(self, preset: Preset) -> None:
         charge, discharge = preset.rests()
-        self.rest.setValue(charge if charge == discharge else preset.rest_time)
-        self.rest_charge.setValue(charge)
-        self.rest_discharge.setValue(discharge)
+        show_value(self.rest, charge if charge == discharge else preset.rest_time, *chem.REST_MIN)
+        show_value(self.rest_charge, charge, *chem.REST_MIN)
+        show_value(self.rest_discharge, discharge, *chem.REST_MIN)
+
+    def _show_cutoff(self, mv: int, battery: str) -> None:
+        lo, hi = chem.CUTOFF_MV[battery]
+        show_value(self.cutoff, mv / 1000, lo / 1000, hi / 1000)
 
     def _fill_operations(self, battery: str, selected: str | None) -> None:
         self.operation.blockSignals(True)
@@ -586,7 +622,9 @@ class PresetDialog(QDialog):
         battery = self.battery.currentData()
         self._fill_operations(battery, self.operation.currentData())
         self.storage.setValue(chem.STORAGE_MV.get(battery, 3800) / 1000)
-        self.cutoff.setValue(chem.DISCHARGE_MV[battery] / 1000)
+        self._loading = True  # the new battery's range, before anything is written back
+        self._show_cutoff(chem.DISCHARGE_MV[battery], battery)
+        self._loading = False
         top = chem.MAX_CHARGE_MV[battery]
         self.charge_v.setMaximum(top / 1000)
         self.charge_v_default.setChecked(True)
@@ -604,14 +642,15 @@ class PresetDialog(QDialog):
     def _update_visibility(self) -> None:
         op = self.operation.currentData() or "charge"
         rows = {
-            self.charge: chem.uses_charge(op),
-            self.discharge: chem.uses_discharge(op),
+            self.charge: chem.uses_charge(op) and chem.sets_currents(op),
+            self.discharge: chem.uses_discharge(op) and chem.sets_currents(op),
             self.storage: op == "storage",
             self.cycles: op == "cycle",
         }
         rows[self.cycle_mode] = op == "cycle"
         for widget, visible in rows.items():
             self.form.setRowVisible(widget, visible)
+        self.capacity_hint.setText(chem.capacity_hint(op))
         self.cutoff.setEnabled(not self.cutoff_default.isChecked())
         battery = self.battery.currentData() or "nimh"
         nickel = battery in chem.NICKEL
@@ -956,6 +995,11 @@ class MainWindow(QMainWindow):
         self.online = False
         # What start_program accepts; None until Home Assistant has said.
         self.start_fields: set[str] | None = None
+        self._asking_services = False
+        self._services_wait = SERVICES_RETRY_S
+        self._services_timer = QTimer(self)
+        self._services_timer.setSingleShot(True)
+        self._services_timer.timeout.connect(self._ask_services)
         self.last_start: dict[int, float] = {}  # slot -> time.monotonic()
 
         central = QWidget()
@@ -1047,6 +1091,7 @@ class MainWindow(QMainWindow):
         self._curve_dialogs: list[CurveDialog] = []
         self._settings_dialog: ChargerSettingsDialog | None = None
         self._several_dialog: StartSeveralDialog | None = None
+        self._preset_dialog: PresetDialog | None = None
         self._swept = False
         # Keep a recent copy of each running slot's curve from the charger, and
         # fetch it once more after the run ends, so the saved run has the detail.
@@ -1066,8 +1111,10 @@ class MainWindow(QMainWindow):
         self.stop_all.setEnabled(self.online)
         self.several_btn.setEnabled(self.online)
         self.start_fields = None  # the integration may have been updated meanwhile
-        if self.online:
-            self.client.request("services", {"type": "get_services"}, timeout=30)
+        self._asking_services = False
+        self._services_wait = SERVICES_RETRY_S
+        self._services_timer.stop()
+        self._ask_services()
         for card in self.cards.values():
             if self.online:
                 card._refresh_buttons()  # states can arrive just before "ok"
@@ -1077,11 +1124,32 @@ class MainWindow(QMainWindow):
     def _charger_found(self, charger: ChargerEntities) -> None:
         self.charger = charger
 
+    def _ask_services(self) -> None:
+        """Ask what start_program accepts; the answer arrives in _response."""
+        if self.online and not self._asking_services:
+            self._asking_services = True
+            self.client.request("services", {"type": "get_services"}, timeout=30)
+
     def _response(self, key: str, result: Any, _error: str) -> None:
-        if key != "services" or not isinstance(result, dict):
+        if key != "services":
             return
-        service = (result.get("skyrc_mc5000") or {}).get("start_program") or {}
-        self.start_fields = set(service.get("fields") or {})
+        self._asking_services = False
+        if isinstance(result, dict):
+            service = (result.get("skyrc_mc5000") or {}).get("start_program") or {}
+            # Without the action the integration hasn't finished starting, which says
+            # nothing about its version.
+            self.start_fields = set(service.get("fields") or {}) or None
+        if self.start_fields is None:
+            if self.online:
+                self._services_timer.start(int(self._services_wait * 1000))
+                self._services_wait = min(self._services_wait * 2, 300)
+        else:
+            self._services_timer.stop()
+            self._services_wait = SERVICES_RETRY_S
+        if self._preset_dialog is not None:
+            self._preset_dialog.set_split_rest(self.split_rest is not False)
+        if self._several_dialog is not None:
+            self._several_dialog.refresh()
 
     @property
     def split_rest(self) -> bool | None:
@@ -1159,12 +1227,19 @@ class MainWindow(QMainWindow):
     # ----- actions -----
 
     def start_several(self) -> None:
+        self._ask_services()
         dialog = StartSeveralDialog(self)
         self._several_dialog = dialog
         try:
             dialog.exec()
         finally:
             self._several_dialog = None
+
+    def show_started(self, slot: int, name: str) -> None:
+        """Put the preset a slot was started with on its card."""
+        if self.presets.get(name) is not None:
+            self.cards[slot].preset.setCurrentText(name)
+            self.remember_selection(slot, name)
 
     def start_preset_checked(self, slot: int, preset: Preset) -> None:
         """Start a slot; the outcome arrives on the client's start_result signal."""
@@ -1229,12 +1304,24 @@ class MainWindow(QMainWindow):
         self.selection[str(slot)] = name
         save_json("selection.json", self.selection)
 
-    def edit_presets(self) -> None:
-        dialog = PresetDialog(self.presets, self, split_rest=self.split_rest is not False)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.presets.presets = dialog.items
-            self.presets.save()
-            self._fill_presets()
+    def edit_presets(self, _checked: bool = False, select: str | None = None,
+                     parent: QWidget | None = None) -> str | None:
+        """Open the editor; returns the preset it was left on, or None when cancelled."""
+        self._ask_services()
+        dialog = PresetDialog(self.presets, parent or self,
+                              split_rest=self.split_rest is not False, select=select)
+        self._preset_dialog = dialog
+        try:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        finally:
+            self._preset_dialog = None
+        if not accepted:
+            return None
+        self.presets.presets = dialog.items
+        self.presets.save()
+        self._fill_presets()
+        current = dialog._current()
+        return current.name if current else ""
 
     def edit_settings(self) -> None:
         dialog = SettingsDialog(self.settings, self)
