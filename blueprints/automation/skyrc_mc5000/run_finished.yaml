@@ -1,0 +1,110 @@
+blueprint:
+  name: "SkyRC MC5000: run finished or failed"
+  description: >-
+    Tells you when a slot's run ends, with its result, mAh and time. It runs in Home
+    Assistant, so MC5000 Bench doesn't have to be open.
+
+
+    A run that ends while Home Assistant is off or restarting can't be reported: nothing
+    was watching the charger at that moment.
+  domain: automation
+  source_url: https://github.com/fisherbln/skyrc-mc5000/blob/main/blueprints/automation/skyrc_mc5000/run_finished.yaml
+  homeassistant:
+    min_version: 2026.1.0
+  input:
+    results:
+      name: Last result sensors
+      description: Pick the "Slot N last result" sensor of every slot you want to hear about.
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - integration: skyrc_mc5000
+              domain: sensor
+              device_class: enum
+    outcomes:
+      name: Tell me when a run
+      default:
+        - finished
+        - failed
+      selector:
+        select:
+          multiple: true
+          options:
+            - label: Finished
+              value: finished
+            - label: Failed or stopped early (an error, or a capacity or time limit)
+              value: failed
+            - label: Was stopped by hand
+              value: stopped
+    notify:
+      name: What to do
+      description: >-
+        Pick how to tell you, such as "Send a notification" to your phone. Use
+        `{{ title }}` and `{{ message }}` for the text. You can also use `{{ slot }}`,
+        `{{ kind }}` (finished, failed or stopped), `{{ outcome }}`, `{{ capacity }}` (mAh)
+        and `{{ elapsed }}` (seconds). Unless you change it, it shows a notification in
+        Home Assistant.
+      default:
+        - action: persistent_notification.create
+          data:
+            title: "{{ title }}"
+            message: "{{ message }}"
+      selector:
+        action:
+
+mode: parallel
+max: 8
+
+triggers:
+  # "ended" changes with every run, even when two runs in a row end the same way.
+  - trigger: state
+    entity_id: !input results
+    attribute: ended
+
+variables:
+  wanted: !input outcomes
+  outcome: "{{ trigger.to_state.state if trigger.to_state else '' }}"
+  kind: >-
+    {{ 'finished' if outcome in ['done', 'fully_charged']
+       else 'stopped' if outcome == 'stopped' else 'failed' }}
+  slot: "{{ (trigger.entity_id | regex_findall('slot_([1-4])') + ['?']) | first }}"
+  capacity: "{{ trigger.to_state.attributes.capacity | default(0, true) if trigger.to_state else 0 }}"
+  elapsed: "{{ trigger.to_state.attributes.elapsed | default(0, true) if trigger.to_state else 0 }}"
+  battery: >-
+    {% set names = {'liion': 'Li-ion', 'liion_hv': 'Li-ion HV', 'lifepo4': 'LiFePO4',
+                    'nimh': 'NiMH', 'nicd': 'NiCd', 'eneloop': 'Eneloop', 'nizn': 'NiZn',
+                    'ram': 'RAM', 'lto': 'LTO', 'naion': 'Na-ion'} %}
+    {% set key = trigger.to_state.attributes.battery_type if trigger.to_state else none %}
+    {{ names.get(key, key or '') }}
+  program: >-
+    {% set key = trigger.to_state.attributes.operation if trigger.to_state else none %}
+    {{ 'break-in' if key == 'breakin' else (key or '') }}
+  title: >-
+    {{ 'Slot ' ~ slot }} {{ {'finished': 'finished', 'stopped': 'was stopped',
+                            'failed': 'failed'}[kind] }}
+  message: >-
+    {% set reasons = {'done': 'Done', 'stopped': 'Stopped by hand',
+                      'fully_charged': 'The cell was already full',
+                      'capacity_limit': 'Stopped at the capacity limit',
+                      'time_limit': 'Stopped at the time limit'} %}
+    {% set seconds = elapsed | int(0) %}
+    {% set parts = [
+         reasons.get(outcome, outcome | replace('_', ' ') | capitalize),
+         (battery ~ ' ' ~ program) | trim,
+         (capacity | int(0)) ~ ' mAh' if capacity | int(0) else '',
+         (seconds // 3600) ~ ' h ' ~ (seconds % 3600 // 60) ~ ' min' if seconds else ''] %}
+    {{ parts | select | join(' · ') }}
+
+conditions:
+  # After a restart the sensors come back with the last run they knew: that isn't news.
+  - condition: template
+    value_template: >-
+      {{ trigger.from_state is not none and trigger.to_state is not none
+         and trigger.from_state.state != 'unavailable'
+         and trigger.to_state.state not in ['unavailable', 'unknown']
+         and trigger.to_state.attributes.ended is defined }}
+  - condition: template
+    value_template: "{{ kind in wanted }}"
+
+actions: !input notify

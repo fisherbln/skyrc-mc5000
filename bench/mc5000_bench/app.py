@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QDir, QSize, QStandardPaths, QTimer, Qt
+from PySide6.QtCore import QSize, QTimer, Qt
 from PySide6.QtGui import QFont, QIcon, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -51,7 +51,9 @@ from .charger import (
     read_firmware,
     read_slot,
 )
+from .calibration_ui import CalibrationDialog
 from .config import config_dir, load_json, load_settings, save_json, save_settings, Settings
+from .export import documents_dir
 from .ha import HaClient
 from .history_ui import CurveDialog, HistoryDialog, HistoryService
 from .import_ui import ImportDialog
@@ -333,11 +335,6 @@ def show_value(box: QSpinBox | QDoubleSpinBox, value: float, lo: float, hi: floa
     """Limit a field to lo–hi, but still show an older preset's value outside that."""
     box.setRange(min(lo, value), max(hi, value))
     box.setValue(value)
-
-
-def documents_dir() -> str:
-    return (QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
-            or QDir.homePath())
 
 
 class PresetDialog(QDialog):
@@ -918,10 +915,19 @@ class ChargerSettingsDialog(QDialog):
         layout.addSpacing(8)
         layout.addWidget(self.firmware)
         layout.addStretch()
+        row = QHBoxLayout()
+        calibration = QPushButton("Check calibration")
+        calibration.clicked.connect(self._check_calibration)
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         close.rejected.connect(self.reject)
-        layout.addWidget(close)
+        row.addWidget(calibration)
+        row.addStretch()
+        row.addWidget(close)
+        layout.addLayout(row)
         self.refresh(main.states)
+
+    def _check_calibration(self) -> None:
+        self.main.check_calibration(self)
 
     def _firmware_text(self, states: dict[str, Any]) -> str:
         firmware = read_firmware(self.main.charger, states)
@@ -1091,6 +1097,7 @@ class MainWindow(QMainWindow):
         self._curve_dialogs: list[CurveDialog] = []
         self._settings_dialog: ChargerSettingsDialog | None = None
         self._several_dialog: StartSeveralDialog | None = None
+        self._calibration_dialog: CalibrationDialog | None = None
         self._preset_dialog: PresetDialog | None = None
         self._swept = False
         # Keep a recent copy of each running slot's curve from the charger, and
@@ -1192,6 +1199,8 @@ class MainWindow(QMainWindow):
             self._settings_dialog.refresh(states)
         if self._several_dialog is not None:
             self._several_dialog.refresh()
+        if self._calibration_dialog is not None:
+            self._calibration_dialog.tick()
         usb = read_usb(self.charger, states)
         if usb is not None and usb.active:
             self.usb_label.setText(
@@ -1284,6 +1293,15 @@ class MainWindow(QMainWindow):
             dialog.exec()
         finally:
             self._settings_dialog = None
+
+    def check_calibration(self, parent: QWidget | None = None) -> None:
+        dialog = CalibrationDialog(self, parent)
+        fit_to_screen(dialog, 1400, 940)
+        self._calibration_dialog = dialog
+        try:
+            dialog.exec()
+        finally:
+            self._calibration_dialog = None
 
     def show_curve(self, slot: int) -> None:
         dialog = CurveDialog(slot, self.history, self)

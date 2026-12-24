@@ -53,6 +53,38 @@ def value_at(points: list[tuple[float, float]], t: float) -> float | None:
     return value
 
 
+def draw_grid(p: QPainter, rect: QRectF, lo: float, hi: float, digits: int,
+              grid: QColor, muted: QColor) -> None:
+    """Horizontal grid lines with their values left of the plot."""
+    for tick in nice_ticks(lo, hi):
+        y = rect.bottom() - (tick - lo) / (hi - lo) * rect.height()
+        p.setPen(QPen(grid, 1))
+        p.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
+        p.setPen(muted)
+        p.drawText(QRectF(0, y - 10, rect.left() - 10, 20),
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                   f"{tick:.{min(digits, 2)}f}")
+
+
+def draw_time_axis(p: QPainter, left: float, plot_w: float, top: float, bottom: float,
+                   span: float, grid: QColor, muted: QColor,
+                   cursor: float | None = None) -> None:
+    """Vertical grid lines with their times; leaves room for the cursor's own time."""
+    step = next((m for m in (60, 300, 600, 900, 1800, 3600, 7200, 10800, 21600)
+                 if span / m <= 8), 43200)
+    t = 0.0
+    while t <= span:
+        x = left + t / span * plot_w
+        p.setPen(QPen(grid, 1))
+        p.drawLine(QPointF(x, top), QPointF(x, bottom))
+        if cursor is None or abs(t - cursor) / span * plot_w > 75:
+            p.setPen(muted)
+            p.drawText(QRectF(x - 50, bottom + 6, 100, 22),
+                       Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+                       format_elapsed(t)[:-3] if span >= 600 else format_elapsed(t))
+        t += step
+
+
 class CurveChart(QWidget):
     LEFT, RIGHT, TOP, GAP, BOTTOM = 92, 24, 38, 24, 34
 
@@ -170,14 +202,7 @@ class CurveChart(QWidget):
                            f"{shown:.{s.digits}f} {s.unit}")
             # Grid and y labels.
             p.setFont(small)
-            for tick in nice_ticks(lo, hi):
-                y = ymap(tick)
-                p.setPen(QPen(grid, 1))
-                p.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
-                p.setPen(muted)
-                p.drawText(QRectF(0, y - 10, self.LEFT - 10, 20),
-                           Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                           f"{tick:.{min(s.digits, 2)}f}")
+            draw_grid(p, rect, lo, hi, s.digits, grid, muted)
             # Line (sample-and-hold steps).
             path = QPainterPath()
             for i, (t, v) in enumerate(pts):
@@ -195,20 +220,8 @@ class CurveChart(QWidget):
 
         # Time axis.
         p.setFont(small)
-        p.setPen(muted)
-        span = self.end - self.start
-        step = next((m for m in (60, 300, 600, 900, 1800, 3600, 7200, 10800, 21600)
-                     if span / m <= 8), 43200)
-        t = 0.0
-        while t <= span:
-            x = self.LEFT + t / span * plot_w
-            p.setPen(QPen(grid, 1))
-            p.drawLine(QPointF(x, self.TOP), QPointF(x, y0 - self.GAP))
-            p.setPen(muted)
-            p.drawText(QRectF(x - 50, y0 - self.GAP + 6, 100, 22),
-                       Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
-                       format_elapsed(t)[:-3] if span >= 600 else format_elapsed(t))
-            t += step
+        draw_time_axis(p, self.LEFT, plot_w, self.TOP, y0 - self.GAP, self.end - self.start,
+                       grid, muted, None if self.cursor is None else self.cursor - self.start)
         # Cursor.
         if self.cursor is not None:
             x = self._x(self.cursor, plot_w)

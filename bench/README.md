@@ -47,6 +47,12 @@ Assistant's WebSocket API, so you can use it alongside the dashboard.
   ran while the app was closed, with its result (Done, Stopped or the charger's
   error), final mAh and time, internal resistance and its curve. The charger zeroes its mAh counter
   when a run ends in an error; the history keeps the last reading before that.
+- **Compare runs:** tick two to four runs in History and press Compare to see their
+  curves over each other, all starting at 0:00. Each run has a letter and a dash pattern
+  as well as a color.
+- **Export CSV** saves the run you're looking at: seconds since the start, local time,
+  and a column with its unit for each reading. Home Assistant only records changes, so a
+  value is repeated until the next one.
 - Finished runs are copied to `~/.local/share/mc5000-bench/runs/`, so they stay
   after Home Assistant purges old history (10 days by default). Open the app at
   least once within that window to keep every run.
@@ -55,6 +61,13 @@ Assistant's WebSocket API, so you can use it alongside the dashboard.
   (integration 0.3.0+). It also shows the installed firmware and whether SkyRC has a
   newer one (integration 0.4.0+). Firmware installs from SkyRC's app: turn the
   charger's Connection switch off in Home Assistant first.
+- **Check calibration** (in the Charger window): compare a slot's voltage with your own
+  meter, which needs to show millivolts. The slot must be idle and its reading steady for
+  35 seconds. Outside the charger's ±10 mV rating it asks for a second reading, then shows
+  how to adjust the slot on the charger itself. The app never sends a calibration command.
+  Checks are kept in `~/.local/share/mc5000-bench/calibration.json`.
+- **Alerts when a run ends** come from Home Assistant, so they work with the app closed:
+  see [Get told when a run ends](../README.md#get-told-when-a-run-ends).
 - A USB-C readout in the header (power, voltage, current) while the charger's
   USB-C port is powering something.
 - Stop per slot, Stop all, and a banner with a Reconnect button when Home

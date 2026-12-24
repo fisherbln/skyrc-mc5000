@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Protocol
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
@@ -10,9 +11,11 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QDialog,
+    QFileDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMessageBox,
     QPushButton,
     QSplitter,
     QTableWidget,
@@ -24,6 +27,8 @@ from PySide6.QtWidgets import (
 from . import chemistry as chem
 from .charger import SLOTS, ChargerEntities, format_elapsed
 from .chart import CurveChart
+from .compare_ui import MAX_RUNS, MIN_RUNS, CompareDialog
+from .export import csv_name, documents_dir, run_csv
 from .ha import HaClient
 from .history import (
     CURVE_KEYS,
@@ -128,6 +133,9 @@ class HistoryService(QObject):
         charger = self.source.charger
         ids = [charger.slots[run.slot][k] for k in CURVE_KEYS if k in charger.slots.get(run.slot, {})]
         if not ids:
+            if kind == "curve":  # not connected: say there's nothing rather than keep waiting
+                run.curve = {k: [] for k in CURVE_KEYS}
+                self.curve_ready.emit(run)
             return
         key = self._key(f"{kind}:{run.run_id}")
         self._curve_runs = getattr(self, "_curve_runs", {})
@@ -263,13 +271,15 @@ class RunView(QWidget):
 
 
 class HistoryDialog(QDialog):
-    COLUMNS = ["Started", "Slot", "Battery", "Mode", "Result", "Capacity", "Time"]
+    COLUMNS = ["Started", "Slot", "Battery", "Mode", "Result", "Capacity", "Time", "Compare"]
+    COMPARE = len(COLUMNS) - 1
 
     def __init__(self, service: HistoryService, parent: QWidget | None = None,
                  slot: int | None = None) -> None:
         super().__init__(parent)
         self.service = service
         self.runs: list[Run] = []
+        self.ticked: list[str] = []  # run IDs to compare
         self.setWindowTitle("Run history")
         self.resize(1500, 950)
 
@@ -289,7 +299,13 @@ class HistoryDialog(QDialog):
         self.note = QLabel("Loading…")
         self.note.setObjectName("muted")
         top.addWidget(self.filter)
+        self.compare = QPushButton()
+        self.compare.clicked.connect(self._compare)
+        self.export = QPushButton("Export CSV")
+        self.export.clicked.connect(self._export)
         top.addWidget(self.note, 1)
+        top.addWidget(self.compare)
+        top.addWidget(self.export)
         top.addWidget(refresh)
         top.addWidget(close)
         root.addLayout(top)
@@ -303,6 +319,7 @@ class HistoryDialog(QDialog):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.currentCellChanged.connect(self._cell_changed)
+        self.table.cellClicked.connect(self._cell_clicked)
         self.view = RunView()
         split = QSplitter(Qt.Orientation.Vertical)
         split.addWidget(self.table)
@@ -312,6 +329,7 @@ class HistoryDialog(QDialog):
 
         service.runs_ready.connect(self._runs)
         service.curve_ready.connect(self._curve)
+        self._refresh_buttons()
         self.reload()
 
     def done(self, result: int) -> None:
@@ -331,6 +349,8 @@ class HistoryDialog(QDialog):
     def _runs(self, runs: list[Run], note: str) -> None:
         self.runs = runs
         self.note.setText(note or f"{len(runs)} runs")
+        known = {r.run_id for r in runs}
+        self.ticked = [i for i in self.ticked if i in known]
         self._fill()
 
     def _shown(self) -> list[Run]:
@@ -352,6 +372,12 @@ class HistoryDialog(QDialog):
             ]
             for col, text in enumerate(cells):
                 self.table.setItem(row, col, QTableWidgetItem(text))
+            # The whole cell is the tick box (see _cell_clicked): easier to touch.
+            tick = QTableWidgetItem()
+            tick.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            self.table.setItem(row, self.COMPARE, tick)
+            self._show_tick(row, run)
+        self._refresh_buttons()
         if shown:
             self.table.selectRow(0)
             self._select(0)
@@ -361,6 +387,60 @@ class HistoryDialog(QDialog):
     def _cell_changed(self, row: int, *_: int) -> None:
         self._select(row)
 
+    def _show_tick(self, row: int, run: Run) -> None:
+        on = run.run_id in self.ticked
+        self.table.item(row, self.COMPARE).setCheckState(
+            Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+
+    def _cell_clicked(self, row: int, col: int) -> None:
+        shown = self._shown()
+        if col != self.COMPARE or row >= len(shown):
+            return
+        run = shown[row]
+        if run.run_id in self.ticked:
+            self.ticked.remove(run.run_id)
+        elif len(self.ticked) < MAX_RUNS:
+            self.ticked.append(run.run_id)
+        else:
+            self.note.setText(f"You can compare up to {MAX_RUNS} runs: untick one first.")
+            return
+        self.note.setText(f"{len(self.runs)} runs")
+        self._show_tick(row, run)
+        self._refresh_buttons()
+
+    def _refresh_buttons(self) -> None:
+        count = len(self.ticked)
+        self.compare.setText(f"Compare {count} runs" if count >= MIN_RUNS else "Compare")
+        self.compare.setEnabled(count >= MIN_RUNS)
+        self.compare.setToolTip("" if count >= MIN_RUNS else "Tick two to four runs in the list")
+        run = self.view.run
+        self.export.setEnabled(run is not None and any(run.curve.values()))
+
+    def _compare(self) -> None:
+        dialog = CompareDialog(self.service, [r for r in self.runs if r.run_id in self.ticked], self)
+        dialog.resize(self.size())
+        dialog.exec()
+
+    def _export(self) -> None:
+        run = self.view.run
+        if run is None or not any(run.curve.values()):
+            return
+        dialog = QFileDialog(self, "Export this run", documents_dir(), "CSV file (*.csv)")
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setDefaultSuffix("csv")
+        dialog.selectFile(csv_name(run))
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.export_to(run, dialog.selectedFiles()[0])
+
+    def export_to(self, run: Run, path: str) -> None:
+        try:
+            Path(path).write_text(run_csv(run), encoding="utf-8")
+        except OSError as err:
+            QMessageBox.warning(self, "Export this run",
+                                f"Couldn't write the file: {err.strerror or err}")
+            return
+        QMessageBox.information(self, "Export this run", f"Saved to\n{path}")
+
     def _select(self, row: int) -> None:
         shown = self._shown()
         if 0 <= row < len(shown):
@@ -368,10 +448,12 @@ class HistoryDialog(QDialog):
             self.view.show_run(run)
             if not run.curve:
                 self.service.load_curve(run)
+        self._refresh_buttons()
 
     def _curve(self, run: Run) -> None:
         if self.view.run and self.view.run.run_id == run.run_id:
             self.view.show_run(run)
+            self._refresh_buttons()
 
 
 class CurveDialog(QDialog):

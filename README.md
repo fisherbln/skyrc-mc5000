@@ -103,12 +103,28 @@ must exist for the chemistry. The integration uses the MC5000 support in
 the MC3000 integration (`skyrc_mc3000`) until that change is released, because both use
 the `skyrc-ble` package.
 
+### Get told when a run ends
+
+[`run_finished.yaml`](blueprints/automation/skyrc_mc5000/run_finished.yaml) is an automation
+blueprint that tells you when a slot finishes or fails, with the result, mAh and time. It
+uses the **Slot N last result** sensors, so it needs nothing but Home Assistant.
+
+1. [Import the blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ffisherbln%2Fskyrc-mc5000%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fskyrc_mc5000%2Frun_finished.yaml)
+   (or Settings → Automations & scenes → Blueprints → Import, and paste the file's URL).
+2. Create an automation from it and pick the four **last result** sensors.
+3. Under **What to do**, pick your own notification and use `{{ title }}` and
+   `{{ message }}` for its text. Left alone, it shows a notification in Home Assistant.
+
+Runs you stop by hand are left out unless you tick them. A run that ends while Home
+Assistant is off or restarting can't be reported.
+
 ## Bench app (Linux desktop)
 
 [`bench/`](bench/) holds **MC5000 Bench**, a touch-friendly desktop app that
 controls the charger through Home Assistant (it never takes the Bluetooth link
 away from HA): live slot readings, a preset picker per slot, starting several slots
-at once, editable presets you can export and import, and the last result of each run. Install it with
+at once, editable presets you can export and import, run history with curves you can
+compare and export, and a calibration check against your own meter. Install it with
 `pipx install "git+https://github.com/fisherbln/skyrc-mc5000.git#subdirectory=bench"`;
 see [bench/README.md](bench/README.md).
 

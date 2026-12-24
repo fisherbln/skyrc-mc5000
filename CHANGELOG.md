@@ -3,6 +3,15 @@
 Releases of the `skyrc_mc5000` integration. A release is published automatically when
 the version in `custom_components/skyrc_mc5000/manifest.json` changes on main.
 
+## MC5000 Bench 0.7.0
+
+The integration doesn't change: upgrade the app only.
+
+- Check calibration (in the Charger window): compare each slot's voltage with your own meter. It only takes a reading from an idle slot whose voltage has held still for 35 seconds, asks for a second one before calling a slot off, and keeps every check with its date. If a slot is outside the charger's ±10 mV rating it shows how to adjust it on the charger itself. The app only reads: it never sends a calibration command.
+- Compare runs: tick two to four runs in History to see their curves over each other, lined up at the start. Each run has its own letter and dash pattern as well as its color.
+- Export CSV: save a run's readings from History, with units in the headers.
+- New Home Assistant blueprint that tells you when a run finishes or fails, even with the app closed. You choose how it tells you. See the README.
+
 ## v0.6.1
 
 **Integration**
